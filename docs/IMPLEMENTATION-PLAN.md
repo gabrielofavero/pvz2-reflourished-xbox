@@ -247,7 +247,7 @@ target may trail upstream by a release without blocking Mac/iOS.
 | Phase | Deliverable | Exit gate | Est. |
 |---|---|---|---|
 | **0 — bring-up** ✅ | UWP app (`xbox/app/phase0`): CoreWindow + D3D11 swapchain, WinRT pad readout, packaged-DLL probe, memory ceiling probe | **PASSED on the console** — [PHASE0.md](PHASE0.md) | done |
-| **1 — AOT** | `pvz2_native.dll` (build-time translation), baked hooks; driver boots to `Native_onDrawFrame` on console | **a 314 379-entry translated image loads and binds on the console** ([PHASE1.md](PHASE1.md)); hooks, guest layout and the coverage loop remain, then first frame | 1–2 wk |
+| **1 — AOT** | `pvz2_native.dll` (build-time translation), baked hooks; driver boots to `Native_onDrawFrame` on console | **translated code runs on the console** (333 702 entries, `exec` probe passes) — [PHASE1.md](PHASE1.md); the real guest's memory, hooks and coverage remain | 1–2 wk |
 | **2 — platform** | UWP files (LocalFolder `/sdcard` mapping), WASAPI audio, WinRT HTTP for the CDN, first-run OBB download, suspend → `tl_pvz2_lifecycle_background` | main menu reachable, sound plays, saves survive a suspend | 1–2 wk |
 | **3 — controller** | `ctl_*` modules + patch 0001 view; menus → pause → level → chooser → map, rumble, prompts, rebinding | a full level completed with the pad alone | 2–3 wk |
 | **4 — ship** | MSIX + cert + `deploy.ps1`, docs, release notes, CI | a stranger can deploy and play | 1 wk |

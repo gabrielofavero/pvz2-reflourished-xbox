@@ -27,6 +27,11 @@ deps/angle/
 build/
 work/
 
+# generated at build time: the CPU layout comes from ScarletNX's cpu.h and the probe's
+# entry addresses from the guest built for this machine (scripts/build-aot-probe.ps1)
+xbox/app/phase0/snx_offsets.h
+xbox/app/phase0/aot_probe_pcs.h
+
 # tool noise
 *.user
 *.suo

@@ -178,6 +178,32 @@ That is the whole of Phase 1's risk retired: the console maps translated code as
 while refusing to compile any at run time. The same run also confirms the `package_family`
 fix — it now reads `PvZ2Reflourished.Phase0_1c7sm03v380bp` instead of the version.
 
+### The whole guest in one image, at the runtime's addresses (0.4.0.0)
+
+That first image was one library, translated at the ELF's own (0-based) addresses. Translated
+code holds guest addresses as constants, so the image is only valid for the layout it was
+built at. `tools/snxtl` now takes a layout file (`xbox/aot/layout-1.5.0.txt`) naming every
+library with the base the runtime's loader gives it, and translates all of them into one
+module:
+
+| | |
+|---|---|
+| libraries | 4 (`libc++_shared`, `libNimble`, `libPVZ2`, `libRFLib`) |
+| code | 40.1 MiB |
+| entries | 333 702 |
+| functions | 24 919 |
+| unsupported instructions | 0 |
+| translation time | 414 s |
+| image | 61 MB |
+| dispatch table at run time | 92.6 MB of pointers (span 46 MB) |
+
+The console then reported `first_entry: 98956047056896` — `0x5A0000088000`, the arena base —
+with `ok: 1`, so the image's absolute addresses are the ones the runtime's loader produces.
+
+Two things this number argues for later: the dispatch table costs 92.6 MB of pointers for a
+46 MB span (a tighter layout of our own would cut it), and 24 919 functions is well short of
+the ~104 700 the runtime translates — see the hint-quality note in section 7.
+
 ## 6. Translated code runs on the console (0.5.0.0)
 
 The image loading proves the loader accepts it. This proves the code in it **executes**.
