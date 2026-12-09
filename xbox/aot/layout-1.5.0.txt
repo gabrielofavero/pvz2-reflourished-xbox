@@ -1,0 +1,16 @@
+# The guest's address layout, as the runtime's loader gives it.
+#
+# Translated code holds guest addresses as constants, so the image is only valid for the
+# layout it was built at. These bases are the ones the runtime's own loader chose, read from
+# its log (`ld: <lib>` and `x64: code of <lib>: 0x<start>`), and they are deterministic:
+# the arena is based at 0x5a0000000000 and the libraries are placed in load order.
+#
+# Format: <library path, relative to this file> <base in hex>
+#
+# The paths are placeholders for where the APK was unpacked; the build script fills them in
+# per machine rather than committing anyone's folders.
+
+libc++_shared.so   0x5a0000088000
+libNimble.so       0x5a00001a4000
+libPVZ2.so         0x5a00001bc000
+libRFLib.so        0x5a00028e8000

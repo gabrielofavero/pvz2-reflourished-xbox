@@ -1,0 +1,37 @@
+diff --git a/runtime/win/x64/husk-tl-x64.c b/runtime/win/x64/husk-tl-x64.c
+index 687b8a7..e231bd2 100644
+--- a/runtime/win/x64/husk-tl-x64.c
++++ b/runtime/win/x64/husk-tl-x64.c
+@@ -247,6 +247,17 @@ static const uint32_t k_longjmp[] = {
+ uint64_t tl_x64_guest_setjmp(void) { return (uint64_t)(uintptr_t)(g_stubs + HELPER_SETJMP); }
+ uint64_t tl_x64_guest_longjmp(void) { return (uint64_t)(uintptr_t)(g_stubs + HELPER_LONGJMP); }
+ 
++/* The coverage loop's recorder (TL_X64_MISS_LOG): the miss hook the runtime installs compiles
++ * code the translation did not predict; each pc is written before it is handed on. */
++static void (*g_miss_orig)(CPU *, uint64_t);
++static FILE *g_miss_log;
++
++static void on_miss(CPU *cpu, uint64_t pc)
++{
++    if (g_miss_log) { fprintf(g_miss_log, "%llx\n", (unsigned long long)pc); fflush(g_miss_log); }
++    if (g_miss_orig) g_miss_orig(cpu, pc);
++}
++
+ bool tl_x64_open(char *err, size_t errlen)
+ {
+     if (g_stubs) return true;
+@@ -266,6 +277,14 @@ bool tl_x64_open(char *err, size_t errlen)
+     g_rt.undef = on_undef;
+     g_rt.brk = on_brk;
+     g_rt.code_changed = on_code_changed;
++    /* The coverage loop (xbox/AOT): every pc the lazy JIT had to compile is a function the
++     * ahead-of-time image would have been missing, and the console has no JIT to compile it
++     * then. With TL_X64_MISS_LOG set, each one is appended there as it happens, and the next
++     * translation takes them as hints. Nothing else changes: the miss still runs the JIT. */
++    if (getenv("TL_X64_MISS_LOG")) {
++        g_miss_log = fopen(getenv("TL_X64_MISS_LOG"), "a");
++        if (g_miss_log) { g_miss_orig = g_rt.miss; g_rt.miss = on_miss; }
++    }
+     return true;
+ }
+ 

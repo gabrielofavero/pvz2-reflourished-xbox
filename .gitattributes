@@ -1,0 +1,5 @@
+# normalise text; the repo is line-ending agnostic
+* text=auto eol=lf
+
+# the patch series must stay byte-exact: CRLF makes `git apply` fail
+patches/**/*.patch -text

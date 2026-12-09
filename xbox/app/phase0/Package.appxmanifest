@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Phase 0 package manifest. It mirrors the known-good Xbox Dev Mode layout used
+     by rb-blitz-xenon-recomp/installer/xbox/AppxManifest.xml, which is proven on
+     a retail Series X:
+       * TargetDeviceFamily must be Windows.Xbox. A Windows.Universal package
+         installs but the shell refuses to launch it (0x87E10006, "we no longer
+         support ...").
+       * No capabilities and no restricted capabilities: this is an AppContainer
+         UWP app, like the other homebrew on the console.
+       * EntryPoint is only a class id; the app drives itself from wWinMain with
+         CoreApplication::Run, so nothing has to be registered for it.
+     __PUBLISHER__, __VERSION__ and __EXE__ are substituted by scripts/build-phase0.ps1. -->
+<Package
+    xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+    xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+    IgnorableNamespaces="uap">
+
+  <Identity Name="PvZ2Reflourished.Phase0"
+            Publisher="__PUBLISHER__"
+            Version="__VERSION__"
+            ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>PvZ2 Reflourished Phase 0</DisplayName>
+    <PublisherDisplayName>pvz2-reflourished-xbox</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Xbox" MinVersion="10.0.19041.0"
+                        MaxVersionTested="10.0.26100.0" />
+    <!-- The UWP CRT comes from the framework, which this console already has\n         (the RB Blitz probe resolved the same dependency). -->
+    <PackageDependency Name="Microsoft.VCLibs.140.00"
+                       Publisher="CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+                       MinVersion="14.0.30704.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application Id="App" Executable="__EXE__" EntryPoint="PvZ2Reflourished.Phase0">
+      <uap:VisualElements
+          DisplayName="PvZ2 Phase 0"
+          Description="Xbox bring-up probe: packaged code, memory budget, presentation, input"
+          BackgroundColor="#0B140B"
+          Square150x150Logo="Assets\Square150x150Logo.png"
+          Square44x44Logo="Assets\Square44x44Logo.png" />
+    </Application>
+  </Applications>
+
+  <!-- privateNetworkClientServer: the app listens on TCP 27500 so the PC can read
+       its report; the portal cannot read files from sideloaded packages here. -->
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <Capability Name="privateNetworkClientServer" />
+  </Capabilities>
+
+</Package>
+
+

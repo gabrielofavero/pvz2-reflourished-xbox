@@ -1,0 +1,33 @@
+# build output
+out/
+
+# bootstrapped dependencies (large upstream clones, see deps/README.md);
+# recreate with scripts/bootstrap-deps.ps1
+deps/reflourished-darwin/
+deps/angle/
+
+# game files belong to the player and are never committed
+*.apk
+*.obb
+*.dav
+
+# signing material and packages: never committed
+*.pfx
+*.cer
+*.msix
+*.appx
+*.msixbundle
+
+# build / runtime junk
+*.log
+*.bin
+*.pdb
+*.ilk
+*.obj
+build/
+work/
+
+# tool noise
+*.user
+*.suo
+.vs/
