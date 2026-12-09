@@ -74,7 +74,7 @@ The desktop host (which runs the real game on a PC, the instrument the coverage 
 | `scripts/close-loop.ps1` | maps `TL_X64_MISS_LOG` pcs back to per-library hints |
 | `patches/reflourished-darwin-local/0001-miss-log.patch` | the `RtAPI.miss` recorder (dev only) |
 | `xbox/aot/layout-1.5.0.txt` | the guest's address layout, with the bases the runtime uses |
-| `xbox/app/phase0/snx_offsets.h`, `aot_probe_pcs.h` | **generated** by `scripts/build-aot-probe.ps1`, and committed on purpose so the app builds from a clone without the toolchain. Regenerate when the ScarletNX pin or the probe guest changes |
+| `xbox/app/phase0/snx_offsets.h`, `aot_probe_pcs.h` | **generated** by `scripts/build-aot-probe.ps1`, and tracked so the app builds from a clone without the toolchain. Regenerate them when the ScarletNX pin or the probe guest changes |
 | `xbox/app/phase0/guest.cpp` | host seam, AOT image probe, and the execution probe |
 
 ## Next steps, in order
