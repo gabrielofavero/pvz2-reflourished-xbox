@@ -11,6 +11,7 @@
 
 #define SNX_CPU_X 0        /* X0-X30, x[31] is SP */
 #define SNX_CPU_PC 256
+#define SNX_CPU_TPIDR 800      /* guest thread pointer */
 #define SNX_CPU_MEM 848      /* host address of guest address 0 */
 #define SNX_CPU_DISP 856     /* disp[(pc - code_lo) >> 2] */
 #define SNX_CPU_CODE_LO 864
@@ -18,5 +19,20 @@
 #define SNX_CPU_RT 880
 #define SNX_CPU_THREAD 888
 #define SNX_CPU_POLL 896
+
+#define SNX_RT_SIZE 104
+#define SNX_RT_SVC 0
+#define SNX_RT_UNDEF 8
+#define SNX_RT_NOTE_HINT 16
+#define SNX_RT_TICKS 24
+#define SNX_RT_BRK 32
+#define SNX_RT_FPCR_CHANGED 40
+#define SNX_RT_SEV 48
+#define SNX_RT_WFE 56
+#define SNX_RT_POLL 64
+#define SNX_RT_SVCS 72
+#define SNX_RT_MISS 80
+#define SNX_RT_CAS128 88
+#define SNX_RT_CODE_CHANGED 96
 
 #endif /* SNX_OFFSETS_H */

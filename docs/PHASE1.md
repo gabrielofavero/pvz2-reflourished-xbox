@@ -1,7 +1,8 @@
 # Phase 1 — the guest runs
 
 Status: **proven end to end on the console — translated code loads and runs there, with no
-runtime code generation.**
+runtime code generation. The guest's memory model is settled, the real guest runs on the
+console, host calls and all, and the mod's 453 hooks are baked and proved (sections 6.1–6.3).**
 
 ## 1. What the console said (0.2.1.0)
 
@@ -231,29 +232,157 @@ The host does this without the recompiler library, which is the point:
 | the dispatch table | built from the descriptor's `addresses[]`/`functions[]` |
 | the runtime table (`RtAPI`) | a stub-filled buffer: the probe's functions ask for nothing |
 
+## 6.1 Guest memory: where translated code looks (PC; console run of 0.6.0.0)
+
+The 0.5.0.0 probe's functions were arithmetic only: they never touched an address, so they
+could not say whether the guest's memory had to live at `0x5a0000…` or whether `cpu->mem` is
+just the base of a flat mapping. Both were consistent with everything the console had shown.
+
+The answer was in the source all along — `ir_state.c` lowers every load and store through
+"`c->mem` plus the guest address", and `cpu.h` calls guest memory "a flat mapping at M" —
+but the console needed to prove it, so the probe now exercises it:
+
+- `tools/probe-guest/guest_probe.c` gained a zero-initialized global (.bss), an initialized
+  one (.data), `snx_probe_put`/`snx_probe_get` (store then load, in two calls), and
+  `snx_probe_seed_get` (a load that can only succeed if the image's bytes were placed). Built
+  `-fPIC` like a real Android library, so the globals are reached through the GOT and the test
+  exercises the relocated pointer, not just the code.
+- `tools/elf-image.py` builds the memory image at build time: every `PT_LOAD` at its address,
+  then RELATIVE/GLOB_DAT/JUMP_SLOT/ABS64/RELR applied for the layout (the probe has two
+  GLOB_DAT relocations). On the console nothing is left to relocate.
+- `guest.cpp` places it twice — offset (`mem = arena - base`, the arena anywhere) and absolute
+  (the image at its own addresses, `mem = 0`) — and reads the slot back from the host's view of
+  the same address, so a pass cannot be the store and the load agreeing on the wrong place.
+
+`tools/aotprobe` runs exactly the same calls on a PC first:
+
+```
+IMAGE PASS
+mem offset  : mul3=22 add=334000 sum=45 seed=0x5a5a1234 put=0x1234abcd get=0x1234abcd slot=0x1234abcd fault=0 -> PASS
+mem absolute: mul3=22 add=334000 sum=45 seed=0x5a5a1234 put=0x1234abcd get=0x1234abcd slot=0x1234abcd fault=0 -> PASS
+MEM PASS (mem is the flat base)
+```
+
+Both pass, which is the point: a guest access is `mem + address`, so the image can sit
+anywhere and `mem` absorbs the difference. For the real guest that means **no reservation at
+`0x5a0000…` and no 96 TB region**: an arena as large as the layout's span, `mem = arena -
+base`, and the guest's own addresses resolve into it.
+
+On the console, 0.6.0.0 reports the same in `exec_mem`; `absolute: -2` there would mean the
+process could not reserve the probe's low range, which is recorded rather than required.
+
+### What this measured for the real four
+
+`tools/elf-image.py` takes the layout itself (several libraries at once, symbols resolved
+between them in load order, first definition wins like the loader). Run over
+`xbox/aot/layout-1.5.0.txt` and the APK's four libraries:
+
+| | |
+|---|---|
+| image | **46.9 MB**, base `0x5a0000088000` |
+| relocations | **269 330** — 254 108 RELATIVE, 10 082 ABS64, 4 356 JUMP_SLOT, 784 GLOB_DAT |
+| resolved by the build | all but 765 (`libPVZ2.so` alone: **208 658**, the number in the runtime's log) |
+| left for the host | **765 patch sites over 479 symbols** (729 JUMP_SLOT, 27 GLOB_DAT, 9 ABS64) |
+
+The 765 are bionic libc, OpenSL ES, `__android_log_*`, ZSTD tracing — the symbols the
+runtime's loader resolves against its own exports today. `--imports-out` writes them as
+`{address, symbol, type}`; the console's loader maps the image, patches them from the host's
+`resolve()`, and the relocation story is closed.
+
+### The real guest runs on a PC
+
+The question after 6.1 was what the console does with the guest's memory; the question before
+the console is whether all the pieces agree on a PC. They do.
+
+`tools/elf-image.py` now numbers the host calls: every distinct symbol the four libraries
+import and nothing defines (479 of them) gets a stub number, every patch site points at that
+stub, and the page itself — `svc #i; ret`, the same bytes the runtime makes at run time — is
+written into the image. `tools/snxtl --stubs <base> <count>` translates that page with
+everything else, so a guest call into the host lands in translated code rather than in a JIT
+that cannot exist here.
+
+| | |
+|---|---|
+| memory image | 46.9 MB, base `0x5a0000088000` |
+| relocations | 269 330, all applied at build time |
+| host calls | 765 patch sites over 479 symbols, one numbered stub each (512-stub page at `0x5a0002f70000`) |
+| translated image | 42.0 MB, 20 932 functions, 257 013 dispatch entries |
+| dispatch table at run time | 93.8 MB of pointers |
+
+Then `aotprobe guest` maps the image, builds the CPU, and calls real things:
+
+```
+descriptor: abi=18 entries=257013
+dispatch: 93.8 MB of slots for 0x5a0000088000..0x5a0002f70ffc
+image: base=0x5a0000088000 span=0x2ee9000 elf=yes
+guard       : acquire=1 word=0x100 release-word=0x1 acquire-again=0
+host calls  : 8 (first stub 305 = pthread_mutex_lock), 0 unknown
+stub 0      : 0x5eed (0x5eed when the svc path ran)
+stops       : miss=0x0 undef=0x0 brk=0x0 fault=0
+GUEST PASS
+```
+
+- `__cxa_guard_acquire` / `_release` are libc++'s own code: translated, running against the
+  image's relocated data, taking and releasing libc++abi's guard exactly as they do on the
+  device (1, then 0; the word goes 0 → 0x100 → 1).
+- Their `pthread_mutex_lock` / `_unlock` / `cond_broadcast` calls are imports: the GOT slot
+  the build patched, the translated stub, the `svc`, and the host handler — 8 host calls,
+  none unknown.
+- Stub 0 is the self-test: the guest calls it, the host answers 0x5EED, and the translated
+  `ret` brings it back.
+
+What this does not yet do is `JNI_OnLoad`. Its first instructions call through a JavaVM
+function table (`FindClass`, …) and `pthread_key_create`, which is the Phase 2 platform
+layer's job. The road there is now a list, not an unknown: every host symbol the guest
+reaches is numbered and visible in `kStubSymbols`.
+
+### The mod's hooks, baked in (0.8.0.0)
+
+The mod hooks the game's own functions through `A64HookFunction` (and its `…V` form) — both
+defined in `libRFLib` — and on a JIT-free port the branch it writes can never take effect:
+the translated image's code is not what the guest writes to. So the branch is written at
+build time (`tools/build-hooks.py`), and the runtime request only fills a slot:
+
+| piece | where it lives |
+|---|---|
+| the site | five words: `adrp x16, slots; ldr x16, [x16, #i]; cbnz x16, +8; b tramp; br x16` |
+| the trampoline | the five displaced instructions, made position-independent, then `b site+20` |
+| the slot | eight bytes in the synthetic `hooks.so`'s data, zero until a hook is installed |
+| `A64HookFunction` / `…V` | `svc #4096` / `svc #4097`: the host writes the slot and hands back the trampoline |
+
+All 453 sites bake; none is skipped. Their first five instructions often include an `adr`,
+an `adrp`, a literal load or a branch, and the generator rewrites each to a form that does
+not depend on where the trampoline sits — a branch becomes `ldr x17, [pc, #8]; br x17; .quad`,
+a call also sets `x30` to the guest's next instruction first.
+
+A self-test in the same module proves the chain without knowing any game function — a victim
+that returns 7, a replacement that returns 9 — and the console reports it, beside everything
+else the real guest answered:
+
+```json
+"guest_image": {"loaded": 1, "entries": 376893, "span_mb": 47, "dispatch_mb": 94,
+                "guard": 1, "guard_again": 0, "word": 256, "stub_value": 24301,
+                "svc_calls": 9, "svc_missing": 0, "hook": [7, 9, 7], "hook_miss": 0,
+                "miss_pc": 0, "undef_pc": 0, "fault": 0, "ok": 1}
+```
+
+What remains for the platform layer is none of the mechanism, only the bodies: the 479
+numbered host symbols become real implementations, and `JNI_OnLoad` is the first caller that
+needs them.
+
 ## 7. What is left in Phase 1
 
-Done: the translation, the layout, the image, the loader, and executing translated code. What
-remains is making the *real* guest run, in this order.
+Done: the translation, the layout, the image, the loader, executing translated code, where
+guest memory lives, the real guest running with every host call numbered, and the mod's
+hooks baked and proved. What remains is coverage and the platform layer:
 
-1. **Guest memory addressing — the open question.** The probe's functions do no loads or
-   stores, which hid the issue on purpose. Translated code holds guest addresses as absolute
-   constants (that is why the image is layout-specific), so either the guest's memory really is
-   mapped at `0x5a0000…` in the host process, or `cpu->mem` is the flat base. `PHASE1.md`'s
-   probe cannot tell them apart. *Next step:* give `tools/probe-guest/guest_probe.c` a global
-   it reads and writes, and see which of the two makes it work. Everything else in Phase 2
-   (loading the four ELFs, relocating 208 658 relocations) depends on that answer.
-2. **The full image is bigger than its parts suggest.** 24 919 functions against the runtime's
-   ~104 700. The gap is hint quality: the runtime seeds from the **unwind tables**
-   (`tl_ld_function_starts`), `snxtl` from symbol tables plus the miss log. Adding `.ARM.exidx`
-   as a hint source is the next fidelity step, and the miss log is the test of whether the
-   missing ones were reachable.
-3. **Bake the hooks** from `data/hooks-1.5.0.json` as dispatch stubs. Until this is done the
-   mod's 453 inline hooks cannot take effect, because the image's code is read-only.
-4. **Close the coverage loop**: grow the hint set until a playthrough records no new misses,
-   and resolve the one hot pc (`libPVZ2` + `0x532570`) that accounted for 4.6 M of 4.6 M events.
-5. **The host glue**: real `resolve`/`svc`/`export_raw` (bionic, JNI, EGL, OpenSL) — the
-   Phase 2 platform layer, which the miss loop will start demanding immediately.
+1. **Close the coverage loop**: 30 069 functions now, against the runtime's ~104 700. Seed
+   from `.ARM.exidx` as the runtime does, grow the hint set until a playthrough records no
+   new misses, and resolve the one hot pc (`libPVZ2` + `0x532570`) that accounted for 4.6 M
+   of 4.6 M events.
+2. **The host glue**: real bodies for the numbered host calls (bionic, JNI, EGL, OpenSL) —
+   the Phase 2 platform layer. `kStubSymbols` is the work list; `JNI_OnLoad` is its first
+   caller.
 
 ## 8. Known loose ends
 

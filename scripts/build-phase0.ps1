@@ -16,6 +16,12 @@ param(
     [string]$AotDll = "",
     # A translated guest of arithmetic only, staged as snx_probe.dll: loaded and then run.
     [string]$AotExecDll = "",
+    # The guest's memory image for that probe (tools/elf-image.py's output), staged as
+    # snx_probe.img. Without it the probe's memory cases are skipped.
+    [string]$GuestImage = "",
+    # The real guest's memory image (scripts\build-guest.ps1's output), staged as
+    # pvz2_guest.img beside the translated image -AotDll puts in the package.
+    [string]$RealGuestImage = "",
     [switch]$NoSign,
     [switch]$Timestamp
 )
@@ -136,6 +142,27 @@ if ($AotExecDll) {
     $sizeKB = [math]::Round((Get-Item $AotExecDll).Length / 1KB, 0)
     Copy-Item $AotExecDll (Join-Path $stage "snx_probe.dll") -Force
     Write-Host "   exec  : snx_probe.dll ($sizeKB KB)"
+
+    # The probe's memory image lives beside its DLL: same build, same layout.
+    if (-not $GuestImage) {
+        $sibling = Join-Path (Split-Path -Parent $AotExecDll) "snx_probe.img"
+        if (Test-Path $sibling) { $GuestImage = $sibling }
+    }
+}
+if ($AotExecDll -and -not $GuestImage) {
+    Write-Warning "no -GuestImage: the probe's memory cases will be skipped on the console"
+}
+if ($GuestImage) {
+    if (-not (Test-Path $GuestImage)) { throw "no guest image at $GuestImage" }
+    $sizeKB = [math]::Round((Get-Item $GuestImage).Length / 1KB, 0)
+    Copy-Item $GuestImage (Join-Path $stage "snx_probe.img") -Force
+    Write-Host "   gm    : snx_probe.img ($sizeKB KB)"
+}
+if ($RealGuestImage) {
+    if (-not (Test-Path $RealGuestImage)) { throw "no real guest image at $RealGuestImage" }
+    $sizeMB = [math]::Round((Get-Item $RealGuestImage).Length / 1MB, 1)
+    Copy-Item $RealGuestImage (Join-Path $stage "pvz2_guest.img") -Force
+    Write-Host "   rgi   : pvz2_guest.img ($sizeMB MB)"
 }
 
 # The probe's object files must not reach the exe's link line.

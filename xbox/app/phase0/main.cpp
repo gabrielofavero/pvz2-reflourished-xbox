@@ -246,6 +246,12 @@ public:
         phase0_report(&m);
         phase0_log("== exec probe complete ==");
 
+        /* The real guest: its four libraries' memory, the translated image, and the host's
+         * side of the calls they make. Largest first, since it is the one that needs room. */
+        phase0_guest_image_probe(&m);
+        phase0_report(&m);
+        phase0_log("== guest image probe complete ==");
+
         /* Stay up: the screenshot is the human-readable copy of the report. */
         while (!g_closed) {
             ABI::Windows::Foundation::Rect bounds = {};

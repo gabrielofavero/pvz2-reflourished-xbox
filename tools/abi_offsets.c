@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stddef.h>
 #include "common/cpu/aarch64/cpu.h"
+#include "common/runtime/interface.h"
 
 int main(void)
 {
@@ -26,6 +27,7 @@ int main(void)
     printf("#define SNX_CPU_SIZE %zu\n\n", sizeof(CPU));
     printf("#define SNX_CPU_X %zu        /* X0-X30, x[31] is SP */\n", offsetof(CPU, x));
     printf("#define SNX_CPU_PC %zu\n", offsetof(CPU, pc));
+    printf("#define SNX_CPU_TPIDR %zu      /* guest thread pointer */\n", offsetof(CPU, tpidr));
     printf("#define SNX_CPU_MEM %zu      /* host address of guest address 0 */\n", offsetof(CPU, mem));
     printf("#define SNX_CPU_DISP %zu     /* disp[(pc - code_lo) >> 2] */\n", offsetof(CPU, disp));
     printf("#define SNX_CPU_CODE_LO %zu\n", offsetof(CPU, code_lo));
@@ -33,6 +35,21 @@ int main(void)
     printf("#define SNX_CPU_RT %zu\n", offsetof(CPU, rt));
     printf("#define SNX_CPU_THREAD %zu\n", offsetof(CPU, thread));
     printf("#define SNX_CPU_POLL %zu\n\n", offsetof(CPU, poll));
+    /* RtAPI: thirteen pointers, in the order generated code indexes them (interface.h). */
+    printf("#define SNX_RT_SIZE %zu\n", sizeof(RtAPI));
+    printf("#define SNX_RT_SVC %zu\n", offsetof(RtAPI, svc));
+    printf("#define SNX_RT_UNDEF %zu\n", offsetof(RtAPI, undef));
+    printf("#define SNX_RT_NOTE_HINT %zu\n", offsetof(RtAPI, note_hint));
+    printf("#define SNX_RT_TICKS %zu\n", offsetof(RtAPI, ticks));
+    printf("#define SNX_RT_BRK %zu\n", offsetof(RtAPI, brk));
+    printf("#define SNX_RT_FPCR_CHANGED %zu\n", offsetof(RtAPI, fpcr_changed));
+    printf("#define SNX_RT_SEV %zu\n", offsetof(RtAPI, sev));
+    printf("#define SNX_RT_WFE %zu\n", offsetof(RtAPI, wfe));
+    printf("#define SNX_RT_POLL %zu\n", offsetof(RtAPI, poll));
+    printf("#define SNX_RT_SVCS %zu\n", offsetof(RtAPI, svcs));
+    printf("#define SNX_RT_MISS %zu\n", offsetof(RtAPI, miss));
+    printf("#define SNX_RT_CAS128 %zu\n", offsetof(RtAPI, cas128));
+    printf("#define SNX_RT_CODE_CHANGED %zu\n\n", offsetof(RtAPI, code_changed));
     printf("#endif /* SNX_OFFSETS_H */\n");
     return 0;
 }

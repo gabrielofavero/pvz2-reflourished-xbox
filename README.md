@@ -1,71 +1,102 @@
-# PvZ2: Reflourished — Xbox (Dev Mode homebrew)
+# PvZ2: Reflourished on Xbox
 
-Runs the actual *PvZ2: Reflourished* Android build on an Xbox in Developer Mode, played
-with a controller. Built on [Reflourished-Darwin](https://github.com/oenderg/Reflourished-Darwin),
-which already solves ahead-of-time execution for iOS — the same property the Xbox UWP
-sandbox needs.
+An in-development port of *Plants vs. Zombies 2: Reflourished* 1.5.0 for Xbox Developer Mode. It uses [Reflourished-Darwin](https://github.com/oenderg/Reflourished-Darwin) and ScarletNX to translate the Android ARM64 libraries to x64 ahead of time for the Xbox UWP app.
 
-The plan: [docs/IMPLEMENTATION-PLAN.md](docs/IMPLEMENTATION-PLAN.md).
+**The title screen and gameplay are still pending.** The current APPX is a developer diagnostic build.
 
-## Status
+## Current status
 
-| Phase | What | State |
-|---|---|---|
-| **0** | Packaged code executes, real memory budget measured, presentation and pad verified on the console | **PASSED on the console** — [docs/PHASE0.md](docs/PHASE0.md) |
-| **1** | AOT-translate the guest to a packaged x64 DLL | **translated code runs on the console**: the whole guest is one 61 MB image, loaded from the package and executed there with no run-time code generation — [docs/PHASE1.md](docs/PHASE1.md) |
-| 2 | UWP platform layer (files, audio, HTTP, OBB) | planned |
-| 3 | Controller | planned |
-| 4 | Packaging and distribution | planned |
+- **Xbox:** the UWP host, packaged translated code, guest memory, host-call dispatch, and a baked-hook self-test have passed on console. [Console bring-up](docs/PHASE0.md) · [AOT testing](docs/PHASE1.md)
+- **Startup on Windows (0.9.0.0):** the game guest completes all 1,046 constructors scheduled before `libPVZ2.so`'s `JNI_OnLoad` and enters it. It stops at `JNI.FindClass` for `com/popcap/SexyAppFramework/AndroidGameApp`. [Handoff and measured results](docs/HANDOFF.md)
 
-Where things stand, what to run, and what is next: **[docs/HANDOFF.md](docs/HANDOFF.md)**.
+## Remaining work
 
-## Quick start (Phase 0)
+1. **Finish native startup.** Provide the Android classes and JNI methods the game expects, fill in the Bionic calls reached during startup, and run the mod's initialization after the game's `JNI_OnLoad` returns.
+2. **Reach the title screen on Xbox.** Wire the game driver to an Xbox-compatible ANGLE build and the CoreWindow surface. Make the player's OBB readable and track translation misses until the guest reaches `Native_onDrawFrame` and renders the title screen.
+3. **Make gameplay usable.** Add controller navigation and gameplay inputs, implement audio and network services, and verify save persistence and suspend/resume through a full level on console.
+4. **Prepare a release.** Validate clean builds and sideloading, document how players supply their game files, and automate the build and packaging checks.
 
-```powershell
-.\scripts\build-phase0.ps1     # MSIX + self-signed dev certificate
-.\scripts\xbox-run.ps1         # deploy to the console, launch, read the answer back
-```
+See the [implementation plan](docs/IMPLEMENTATION-PLAN.md) for the proposed architecture and release criteria.
 
-Needs only a Windows SDK and the Visual Studio C++ build tools: `cl`/`link` drive the
-build and `MakeAppx` packs it, so no MSBuild, no UWP workload, no Visual Studio IDE.
+## Build the diagnostic APPX
 
-The Device Portal on this console cannot start apps (it refuses every app, system ones
-included), so the launch is manual: start **PvZ2 Phase 0** from the dashboard, then run
-`.\scripts\xbox-run.ps1 -Report`.
+Choose one of the builds below. Run the commands from the repository root on Windows with the Visual Studio x64 C++ Build Tools and Windows SDK 10.0.26100.0 installed. When updating an installed build, use a higher package version and adjust the deployment filename.
 
-## Quick start (Phase 1, translator)
+### UWP host only
 
 ```powershell
-.\scripts\build-translator.ps1 -Msys2Root D:\msys64 -WorkRoot D:\snx   # MSYS2, ScarletNX, snxtl
-.\scripts\build-aot-probe.ps1 -Msys2Root D:\msys64 -WorkRoot D:\snx    # the execution probe
-& D:\snx\snxtl-build\snxtl.exe --layout <layout.txt> --cache <dir> --out <image.dll>
+.\scripts\build-phase0.ps1 -Version 0.9.0.0
 ```
 
-Installs MSYS2 CLANG64 with the exact compiler and LLVM the Windows build is pinned to,
-builds ScarletNX's recompiler library at the patched commit, and builds `tools/snxtl`,
-which translates the guest at build time. It lives outside the repository: nothing of it
-ships. The image is packaged with `build-phase0.ps1 -AotDll <image.dll>`; the console then
-loads it with `LoadPackagedLibrary` and runs the code in it.
+The script produces an x64 `.appx` and a development certificate in `out\`. Use this build for the host's package-loading, rendering, memory, and controller probes.
 
-## Layout
+### UWP host with the game startup check
 
-```
-xbox/app/phase0/     the Phase 0 UWP app: framework view, D3D11, D2D overlay, WinRT pad, probes
-xbox/app/phase0/probe/   the DLL shipped in the package that must load and run
-xbox/guest/          the host↔guest ABI (pvz2_guest.h) and the stub guest that proves it
-xbox/aot/            the guest's address layout, as the runtime's loader gives it
-xbox/controller/     the controller modules ported from PvZ2NativeWDRPC (MIT)
-tools/snxtl/         the build-time translator: guest .so → one AOT module
-tools/probe-guest/   the arithmetic-only guest that proves translated code runs
-scripts/             build, deploy, read the answer back, set up the toolchains
-patches/             local patches (the miss recorder the coverage loop needs)
-docs/                plan, Phase 0, Phase 1, handoff notes, dependency pinning
-deps/                submodules (Phase 1+): Reflourished-Darwin, ANGLE
+Install Python and make it available as `python`. Have your own Reflourished 1.5.0 APK ready. Extract `lib/arm64-v8a` from the APK and place a copy of the [1.5.0 layout file](xbox/aot/layout-1.5.0.txt) beside the four libraries named in the layout. Keep their listed base addresses.
+
+If the upstream runtime is missing, check out its pinned tag in `deps/reflourished-darwin`.
+
+```powershell
+git clone --depth 1 --branch v1.5.7 https://github.com/oenderg/Reflourished-Darwin.git deps/reflourished-darwin
 ```
 
-Nothing from the game is in this repository: the APK and OBB are the player's own files.
+Adjust the example paths for your machine. To include recorded desktop misses, pass the generated hints directory as `-Hints` to `build-guest.ps1`. [Coverage loop](docs/HANDOFF.md#what-to-run)
 
-## Licence
+```powershell
+$msys = 'D:\msys64'
+$work = 'D:\snx'
+$layout = 'D:\reflourished-apk\lib\arm64-v8a\layout-1.5.0.txt'
+$guest = Join-Path $work 'guest-build'
+$probe = Join-Path $work 'aot-probe'
 
-MIT for this repository's code. The game and its assets belong to EA/PopCap; the runtime
-and converter this builds on are GPL-2.0-or-later as their project states.
+.\scripts\build-translator.ps1 -Msys2Root $msys -WorkRoot $work
+.\scripts\build-guest.ps1 -Layout $layout -Msys2Root $msys -WorkRoot $work `
+    -Hooks .\deps\reflourished-darwin\data\hooks-1.5.0.json
+.\scripts\build-aot-probe.ps1 -Msys2Root $msys -WorkRoot $work
+.\scripts\build-phase0.ps1 -Version 0.9.0.0 `
+    -AotDll "$guest\pvz2_native.dll" -RealGuestImage "$guest\pvz2_guest.img" `
+    -AotExecDll "$probe\snx_probe_image.dll" -GuestImage "$probe\snx_probe.img"
+```
+
+`pvz2_native.dll`, `pvz2_guest.img`, and the generated guest headers must come from the same build. To reproduce the startup check on Windows, run the desktop probe if `build-aot-probe.ps1` produced it.
+
+```powershell
+& "$probe\aotprobe.exe" startup "$guest\pvz2_native.dll" "$guest\pvz2_guest.img"
+```
+
+### Install and read the Xbox report
+
+Install the development certificate if your Xbox does not already trust it. Replace `xbox` with the console's IP address if the hostname does not resolve. [Console setup](docs/PHASE0.md)
+
+```powershell
+$console = 'xbox'
+.\scripts\xbox-run.ps1 -ConsoleIp $console -Deploy `
+    -Package .\out\PvZ2Reflourished.Phase0_0.9.0.0_x64.appx
+```
+
+Launch **PvZ2 Phase 0** from Dev Home. The tested Device Portal build refused remote launch and file access for sideloaded apps. While the app is open, read its JSON report over TCP port 27500. An early report may precede the startup check. Reconnect after the probes finish and inspect `guest_image` and `game_startup`.
+
+```powershell
+$client = [System.Net.Sockets.TcpClient]::new($console, 27500)
+try {
+    $client.ReceiveTimeout = 5000
+    $reader = [System.IO.StreamReader]::new($client.GetStream())
+    $reader.ReadToEnd() | ConvertFrom-Json
+} finally {
+    $client.Dispose()
+}
+```
+
+## Repository guide
+
+| Path | Contents |
+|---|---|
+| [`xbox/app/phase0/`](xbox/app/phase0/) | UWP host, AOT guest runner, startup checks, and TCP reporting |
+| [`xbox/aot/`](xbox/aot/) | Guest address layout for Reflourished 1.5.0 |
+| [`tools/`](tools/) | Translator, ELF image builder, hook baker, and desktop probe |
+| [`scripts/`](scripts/) | Build, packaging, deployment, and coverage tools |
+| [`docs/`](docs/) | Handoff, test results, and implementation plan |
+
+## License
+
+Repository code is [MIT-licensed](LICENSE). Reflourished-Darwin's runtime and converter are GPL-2.0-or-later. The game and its assets belong to their respective owners. Supply your own APK and OBB and keep both out of Git.

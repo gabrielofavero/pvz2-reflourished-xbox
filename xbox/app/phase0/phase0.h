@@ -130,6 +130,40 @@ typedef struct phase0_metrics {
     long long exec_add;           /* snx_probe_add(100000, 234000) should be 334000 */
     int exec_sum;                 /* snx_probe_sum(10) should be 45 */
     char exec_via[16];
+
+    /* Guest memory: the probe's two globals, stored and loaded through translated code.
+     * The answer decides how the real guest's four libraries get mapped — `cpu->mem` is a
+     * flat base (mem = arena - base; the offset placement), or guest addresses must be real
+     * host addresses (the image at its own base, mem = 0; the absolute placement). */
+    int exec_mem_loaded;          /* 1 when snx_probe.img was read and its size matched */
+    unsigned int exec_mem_span;   /* bytes the guest's address space occupies */
+    int exec_mem_seed;            /* what .data held: 0x5a5a1234 */
+    int exec_mem_put;             /* what the store returned */
+    int exec_mem_get;             /* what a later call loaded */
+    int exec_mem_fault;
+    int exec_mem_ok;              /* the offset placement passed */
+    int exec_mem_absolute;        /* 1 passed, 0 failed, -2 the address range was not free */
+
+    /* The real guest: the game's four libraries at the runtime's addresses, their memory
+     * image (relocations and host-call stubs in place), and calls that prove the pieces
+     * meet. guard1/guard2 are libc++abi's once-guard answers (1, then 0), guard_word what
+     * it wrote to guest memory, stub_value what stub 0 answered through the host. */
+    int gi_loaded;
+    int gi_ok;
+    unsigned int gi_entries;
+    unsigned int gi_span_mb;
+    unsigned int gi_dispatch_mb;
+    int gi_guard1, gi_guard2;
+    unsigned long long gi_guard_word;
+    int gi_stub_value;
+    int gi_svc_calls, gi_svc_missing, gi_svc_first;
+    int gi_hook_before, gi_hook_after, gi_hook_tramp;  /* 7, 9, 7: the hook self-test */
+    int gi_hook_miss;
+    int gi_fault;                 /* which call faulted, 0 for none */
+    unsigned long long gi_miss_pc, gi_undef_pc;
+    int boot_attempted, boot_jni_entered, boot_jni_version, boot_fault, boot_unhandled_svc;
+    unsigned boot_constructors;
+    unsigned long long boot_entry, boot_stop_pc;
 } phase0_metrics;
 
 /* ---- paths, log, report ------------------------------------------------- */
@@ -162,6 +196,8 @@ void phase0_codegen_probe(phase0_metrics* m);
 void phase0_guest_probe(phase0_metrics* m);
 void phase0_aot_probe(phase0_metrics* m);
 void phase0_exec_probe(phase0_metrics* m);
+/* The real guest: its translated image, its memory image, and calls through host stubs. */
+void phase0_guest_image_probe(phase0_metrics* m);
 
 /* ---- rendering ---------------------------------------------------------- */
 int  phase0_render_create(void* core_window, phase0_metrics* m);  /* IDXGI core window */

@@ -349,6 +349,15 @@ void phase0_report_text(const phase0_metrics *m, char *out, size_t cap)
              "\"first_entry\": %llu, \"fn_in_image\": %d, \"ok\": %d},\n"
              "  \"exec\": {\"loaded\": %d, \"via\": \"%s\", \"entries\": %u, \"mul3\": %d, "
              "\"add\": %lld, \"sum\": %d, \"fault\": %d, \"ok\": %d},\n"
+             "  \"exec_mem\": {\"loaded\": %d, \"span\": %u, \"seed\": \"0x%x\", \"put\": \"0x%x\", "
+             "\"get\": \"0x%x\", \"fault\": %d, \"ok\": %d, \"absolute\": %d},\n"
+             "  \"guest_image\": {\"loaded\": %d, \"entries\": %u, \"span_mb\": %u, "
+             "\"dispatch_mb\": %u, \"guard\": %d, \"guard_again\": %d, \"word\": %llu, "
+             "\"stub_value\": %d, \"svc_calls\": %d, \"svc_first\": %d, \"svc_missing\": %d, "
+             "\"hook\": [%d, %d, %d], \"hook_miss\": %d, "
+             "\"miss_pc\": %llu, \"undef_pc\": %llu, \"fault\": %d, \"ok\": %d},\n"
+             "  \"game_startup\": {\"attempted\": %d, \"constructors\": %u, \"jni_entered\": %d, \"jni_version\": %d, "
+             "\"fault\": %d, \"unhandled_svc\": %d, \"entry\": %llu, \"stop_pc\": %llu},\n"
              "  \"run\": {\"frames\": %u, \"ms\": %u, \"probe_ms\": %u}\n"
              "}\n",
              phase0_utf8(m->app_version), phase0_utf8(m->family),
@@ -367,6 +376,16 @@ void phase0_report_text(const phase0_metrics *m, char *out, size_t cap)
              m->aot_first_entry, m->aot_fn_in_image, m->aot_ok,
              m->exec_loaded, m->exec_via, m->exec_entries, m->exec_mul3,
              m->exec_add, m->exec_sum, m->exec_fault, m->exec_ok,
+             m->exec_mem_loaded, m->exec_mem_span, (unsigned)m->exec_mem_seed,
+             (unsigned)m->exec_mem_put, (unsigned)m->exec_mem_get, m->exec_mem_fault,
+             m->exec_mem_ok, m->exec_mem_absolute,
+             m->gi_loaded, m->gi_entries, m->gi_span_mb, m->gi_dispatch_mb,
+             m->gi_guard1, m->gi_guard2, m->gi_guard_word, m->gi_stub_value,
+             m->gi_svc_calls, m->gi_svc_first, m->gi_svc_missing,
+             m->gi_hook_before, m->gi_hook_after, m->gi_hook_tramp, m->gi_hook_miss,
+             m->gi_miss_pc, m->gi_undef_pc, m->gi_fault, m->gi_ok,
+             m->boot_attempted, m->boot_constructors, m->boot_jni_entered, m->boot_jni_version,
+             m->boot_fault, m->boot_unhandled_svc, m->boot_entry, m->boot_stop_pc,
              m->frames, m->run_ms, m->probe_ms);
 }
 

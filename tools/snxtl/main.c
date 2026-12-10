@@ -9,6 +9,7 @@
  * that has to be complete before it leaves this machine.
  *
  *   snxtl --layout <file> [--cache <dir>] [--out <dll>] [--hints <dir>]
+ *         [--startup-entries <file>]
  *
  * The layout file is one library per line, `path base`, paths relative to it:
  *
@@ -40,6 +41,7 @@
 /* ---------------------------------------------------------------- ELF64 */
 
 #define PT_LOAD 1u
+#define PT_GNU_EH_FRAME 0x6474e550u
 #define PF_X 1u
 #define SHT_SYMTAB 2u
 #define SHT_DYNSYM 11u
@@ -99,7 +101,8 @@ typedef struct {
     size_t size;
     size_t ranges_added;
     uint64_t bytes;
-    uint64_t lo, hi;   /* its code, in the guests address space */
+    uint64_t lo, hi;      /* its code, in the guest's address space */
+    uint64_t extent_hi;   /* the end of everything it maps, data included */
     size_t hints;
 } lib_t;
 
@@ -182,22 +185,83 @@ static const char *base_name(const char *path)
 
 /* ---------------------------------------------------------------- ELF read */
 
+static void add_entry_hint(lib_t *L, const ranges_t *R, hints_t *H, uint64_t pc)
+{
+    if (pc & 3) return;
+    for (size_t i = R->n - L->ranges_added; i < R->n; i++) {
+        const struct snx_code_range *range = &R->r[i];
+        if (pc >= range->address && pc - range->address < range->size) {
+            hint_add(H, pc);
+            L->hints++;
+            return;
+        }
+    }
+}
+
+/* The Android AArch64 libraries have a DWARF .eh_frame_hdr. Its binary search table
+ * lists function starts, including those that were stripped from the symbol table. */
+static void add_unwind_hints(lib_t *L, const ranges_t *R, hints_t *H, const phdr64 *ph)
+{
+    if (ph->offset > L->size || ph->filesz > L->size - ph->offset || ph->filesz < 12) {
+        fprintf(stderr, "snxtl: %s: truncated .eh_frame_hdr\n", L->name);
+        return;
+    }
+    const unsigned char *header = L->img + ph->offset;
+    /* Version 1, PC-relative sdata4 frame pointer, udata4 count, data-relative
+     * sdata4 pairs (function start and FDE address), as emitted by Android lld. */
+    if (memcmp(header, "\x01\x1b\x03\x3b", 4) != 0) {
+        fprintf(stderr, "snxtl: %s: unsupported .eh_frame_hdr encoding\n", L->name);
+        return;
+    }
+    uint32_t count;
+    memcpy(&count, header + 8, sizeof count);
+    if (count > (ph->filesz - 12) / 8) {
+        fprintf(stderr, "snxtl: %s: truncated .eh_frame_hdr search table\n", L->name);
+        return;
+    }
+
+    const size_t first_hint = L->hints;
+    const unsigned char *entry = header + 12;
+    for (uint32_t i = 0; i < count; i++, entry += 8) {
+        int32_t relative_start;
+        memcpy(&relative_start, entry, sizeof relative_start);
+        add_entry_hint(L, R, H, L->base + ph->vaddr + (uint64_t)(int64_t)relative_start);
+    }
+    fprintf(stderr, "snxtl: %-22s %zu hint(s) from .eh_frame_hdr\n", L->name,
+            L->hints - first_hint);
+}
+
 /* Adds this library's executable segments at base + their own virtual addresses, plus every
- * function its symbol tables name. Returns 0 on success. */
+ * function its symbol and unwind tables describe. Returns 0 on success. */
 static int add_library(lib_t *L, ranges_t *R, hints_t *H)
 {
     if (!L->img) return -1;
     if (L->size < sizeof(ehdr64) || memcmp(L->img, "\x7f" "ELF", 4) != 0) return -1;
     const ehdr64 *eh = (const ehdr64 *)L->img;
-    if (eh->machine != EM_AARCH64) return -1;
+    if (eh->ident[4] != 2 || eh->ident[5] != 1 || eh->machine != EM_AARCH64) return -1;
+    if (eh->phentsize < sizeof(phdr64) || eh->phoff > L->size ||
+        eh->phnum > (L->size - eh->phoff) / eh->phentsize) return -1;
+    if (eh->shnum && (eh->shentsize < sizeof(shdr64) || eh->shoff > L->size ||
+        eh->shnum > (L->size - eh->shoff) / eh->shentsize)) return -1;
+
+    /* Where everything this library maps ends, data and .bss included: the stub page the
+     * host calls through has to sit above it. */
+    for (unsigned i = 0; i < eh->phnum; i++) {
+        const phdr64 *ph = (const phdr64 *)(L->img + eh->phoff + (uint64_t)i * eh->phentsize);
+        if (ph->type != PT_LOAD || ph->memsz == 0) continue;
+        uint64_t end = L->base + ph->vaddr + ph->memsz;
+        if (end > L->extent_hi) L->extent_hi = end;
+    }
 
     for (unsigned i = 0; i < eh->phnum; i++) {
         const phdr64 *ph = (const phdr64 *)(L->img + eh->phoff + (uint64_t)i * eh->phentsize);
         if (ph->type != PT_LOAD || !(ph->flags & PF_X)) continue;
         if (ph->offset >= L->size) continue;
         uint64_t bytes = ph->filesz;
-        if (ph->offset + bytes > L->size) bytes = L->size - ph->offset;
+        if (bytes > L->size - ph->offset) bytes = L->size - ph->offset;
         if (R->n >= MAX_RANGES || bytes == 0) continue;
+        if (round4(bytes) > L->size - ph->offset) bytes &= ~(uint64_t)3;
+        if (!bytes) continue;
         R->r[R->n].address = (L->base + ph->vaddr) & ~(uint64_t)3;
         R->r[R->n].code = L->img + ph->offset;
         R->r[R->n].size = (size_t)round4(bytes);
@@ -211,24 +275,24 @@ static int add_library(lib_t *L, ranges_t *R, hints_t *H)
     }
     if (!L->ranges_added) return -1;
 
+    for (unsigned i = 0; i < eh->phnum; i++) {
+        const phdr64 *ph = (const phdr64 *)(L->img + eh->phoff + (uint64_t)i * eh->phentsize);
+        if (ph->type == PT_GNU_EH_FRAME) add_unwind_hints(L, R, H, ph);
+    }
+
     for (unsigned i = 0; i < eh->shnum; i++) {
         const shdr64 *sh = (const shdr64 *)(L->img + eh->shoff + (uint64_t)i * eh->shentsize);
         if (sh->type != SHT_SYMTAB && sh->type != SHT_DYNSYM) continue;
-        if (sh->entsize < sizeof(sym64)) continue;
+        if (sh->entsize < sizeof(sym64) || sh->offset > L->size ||
+            sh->size > L->size - sh->offset) continue;
         size_t count = (size_t)(sh->size / sh->entsize);
         for (size_t k = 0; k < count; k++) {
             const sym64 *s = (const sym64 *)(L->img + sh->offset + (uint64_t)k * sh->entsize);
-            if ((s->info & 0xfu) != STT_FUNC || !s->value) continue;
-            uint64_t pc = (L->base + s->value) & ~(uint64_t)3;
-            if (pc < L->lo || pc >= L->hi) continue;
-            hint_add(H, pc);
-            L->hints++;
+            if ((s->info & 0xfu) != STT_FUNC || !s->shndx || !s->value) continue;
+            add_entry_hint(L, R, H, L->base + s->value);
         }
     }
-    if (eh->entry) {
-        uint64_t pc = (L->base + eh->entry) & ~(uint64_t)3;
-        if (pc >= L->lo && pc < L->hi) hint_add(H, pc);
-    }
+    if (eh->entry) add_entry_hint(L, R, H, L->base + eh->entry);
     return 0;
 }
 
@@ -266,6 +330,29 @@ static size_t add_hint_file(lib_t *L, hints_t *H, const char *dir)
     return added;
 }
 
+static int add_startup_entries(hints_t *H, const char *path)
+{
+    FILE *file = open_utf8(path, "r");
+    if (!file) {
+        fprintf(stderr, "snxtl: cannot open startup entries: %s\n", path);
+        return -1;
+    }
+    char line[80];
+    while (fgets(line, sizeof line, file)) {
+        char *end;
+        uint64_t pc = strtoull(line, &end, 16);
+        if (end == line || (*end && *end != '\n') || !pc || (pc & 3)) {
+            fprintf(stderr, "snxtl: invalid startup entry in %s: %s", path, line);
+            fclose(file);
+            return -1;
+        }
+        hint_add(H, pc);
+    }
+    int failed = ferror(file);
+    fclose(file);
+    return failed ? -1 : 0;
+}
+
 /* ---------------------------------------------------------------- main */
 
 static unsigned long long g_progress_done, g_progress_total_functions;
@@ -293,7 +380,11 @@ static void usage(void)
 {
     fprintf(stderr,
             "usage: snxtl --layout <file> [--cache <dir>] [--out <dll>] [--hints <dir>]\n"
-            "       layout lines: <library.so> <base-hex>, one per library, in load order\n");
+            "             [--startup-entries <file>]\n"
+            "             [--stubs <base-hex> <count>]\n"
+            "       layout lines: <library.so> <base-hex>, one per library, in load order\n"
+            "       --stubs appends <count> guest stubs ('svc #i; ret') at <base-hex>, so a\n"
+            "       guest call to a host function has translated code to land in\n");
 }
 
 /* The cache folder holds exactly one DLL: the linked module. */
@@ -320,12 +411,19 @@ static int copy_module(const char *cache_dir, const char *out)
 int main(int argc, char **argv)
 {
     const char *layout = NULL, *cache_dir = NULL, *out_dll = NULL, *hint_dir = NULL;
+    const char *startup_entries = NULL;
+    uint64_t stub_base = 0;
+    unsigned long stub_count = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--layout") && i + 1 < argc) layout = argv[++i];
         else if (!strcmp(argv[i], "--cache") && i + 1 < argc) cache_dir = argv[++i];
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) out_dll = argv[++i];
         else if (!strcmp(argv[i], "--hints") && i + 1 < argc) hint_dir = argv[++i];
-        else {
+        else if (!strcmp(argv[i], "--startup-entries") && i + 1 < argc) startup_entries = argv[++i];
+        else if (!strcmp(argv[i], "--stubs") && i + 2 < argc) {
+            stub_base = strtoull(argv[++i], NULL, 16);
+            stub_count = strtoul(argv[++i], NULL, 0);
+        } else {
             usage();
             return 2;
         }
@@ -401,6 +499,7 @@ int main(int argc, char **argv)
     hints_t H;
     memset(&R, 0, sizeof R);
     memset(&H, 0, sizeof H);
+    if (startup_entries && add_startup_entries(&H, startup_entries) != 0) return 1;
     for (size_t i = 0; i < nlibs; i++) {
         if (add_library(&libs[i], &R, &H) != 0) {
             fprintf(stderr, "snxtl: %s has no usable executable segment\n", libs[i].path);
@@ -410,6 +509,52 @@ int main(int argc, char **argv)
         fprintf(stderr, "snxtl: %-22s base=0x%llx  %.1f MiB  %zu range(s)  %zu hints\n", libs[i].name,
                 (unsigned long long)libs[i].base, (double)libs[i].bytes / (1024.0 * 1024.0),
                 libs[i].ranges_added, libs[i].hints);
+    }
+    /* The stub page: the host's side of every guest call into a host function. The runtime
+     * makes one at run time (husk-tl-x64.c) and translates it with its JIT; there is no JIT
+     * here, so the same bytes are translated along with everything else. Stub i is
+     * `svc #i; ret`, and what stub i does is whatever the host's svc handler says. */
+    unsigned char *stub_bytes = NULL;
+    if (stub_count) {
+        uint64_t highest = 0;
+        for (size_t i = 0; i < nlibs; i++)
+            if (libs[i].extent_hi > highest) highest = libs[i].extent_hi;
+        if (stub_base < highest) {
+            fprintf(stderr, "snxtl: the stub page at 0x%llx overlaps a library (which ends at 0x%llx)\n",
+                    (unsigned long long)stub_base, (unsigned long long)highest);
+            return 2;
+        }
+        if (stub_base & 0xfff) {
+            fprintf(stderr, "snxtl: the stub page at 0x%llx is not page-aligned\n",
+                    (unsigned long long)stub_base);
+            return 2;
+        }
+        if (!stub_count || stub_count > 65536) {
+            fprintf(stderr, "snxtl: %lu stubs is outside what svc #imm can name (1..65536)\n", stub_count);
+            return 2;
+        }
+        if (R.n >= MAX_RANGES) {
+            fprintf(stderr, "snxtl: no room for the stub page among %d code ranges\n", MAX_RANGES);
+            return 2;
+        }
+        stub_bytes = calloc((size_t)stub_count, 8);
+        if (!stub_bytes) {
+            fprintf(stderr, "snxtl: out of memory for the stub page\n");
+            return 2;
+        }
+        for (unsigned long i = 0; i < stub_count; i++) {
+            uint32_t *w = (uint32_t *)(stub_bytes + i * 8);
+            w[0] = 0xD4000001u | ((uint32_t)i << 5);   /* svc #i */
+            w[1] = 0xD65F03C0u;                        /* ret */
+            hint_add(&H, stub_base + i * 8);
+        }
+        R.r[R.n].address = stub_base;
+        R.r[R.n].code = stub_bytes;
+        R.r[R.n].size = (size_t)round4((uint64_t)stub_count * 8);
+        R.total_bytes += R.r[R.n].size;
+        R.n++;
+        fprintf(stderr, "snxtl: %lu stub(s) at 0x%llx, %.1f KiB\n", stub_count,
+                (unsigned long long)stub_base, (double)stub_count * 8.0 / 1024.0);
     }
     fprintf(stderr, "snxtl: %zu ranges, %.1f MiB of code, %zu hints\n", R.n,
             (double)R.total_bytes / (1024.0 * 1024.0), H.n);
@@ -456,6 +601,8 @@ int main(int argc, char **argv)
     printf("{\n");
     printf("  \"libraries\": %zu,\n", nlibs);
     printf("  \"ranges\": %zu,\n", R.n);
+    printf("  \"stub_base\": %llu,\n", (unsigned long long)(stub_count ? stub_base : 0));
+    printf("  \"stub_count\": %lu,\n", stub_count);
     printf("  \"range_mib\": %.2f,\n", (double)R.total_bytes / (1024.0 * 1024.0));
     printf("  \"hints\": %zu,\n", H.n);
     printf("  \"functions\": %zu,\n", snx_recompiled_functions(m));
@@ -474,12 +621,17 @@ int main(int argc, char **argv)
     snx_recompiled_free(m);
     snx_recompiler_free(rec);
 
+    int status = 0;
     if (out_dll && cache_dir) {
         if (copy_module(cache_dir, out_dll) == 0) fprintf(stderr, "snxtl: image written to %s\n", out_dll);
-        else fprintf(stderr, "snxtl: could not copy the linked module from %s\n", cache_dir);
+        else {
+            fprintf(stderr, "snxtl: could not copy the linked module from %s\n", cache_dir);
+            status = 1;
+        }
     }
 
     for (size_t i = 0; i < nlibs; i++) free(libs[i].img);
     free(H.v);
-    return 0;
+    free(stub_bytes);
+    return status;
 }
