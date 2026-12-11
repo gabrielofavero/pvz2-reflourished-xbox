@@ -22,6 +22,8 @@ param(
     # The real guest's memory image (scripts\build-guest.ps1's output), staged as
     # pvz2_guest.img beside the translated image -AotDll puts in the package.
     [string]$RealGuestImage = "",
+    # Optional source directory from Darwin's fetch-zlib.sh, e.g. zdeps\zlib-1.3.1.
+    [string]$ZlibSource = "",
     [switch]$NoSign,
     [switch]$Timestamp
 )
@@ -99,6 +101,18 @@ Write-Host "== compiling =="
 # .cmd file is read with the console code page. So the batch only ever spells
 # relative, ASCII paths, and changes into its own folder at run time.
 $rel = "..\xbox\app\phase0"
+$zlibFlags = ""
+$zlibObject = ""
+$zlibCompile = ""
+if ($ZlibSource) {
+    $zlibDir = New-Item -ItemType Directory -Path (Join-Path $obj "zlib")
+    foreach ($file in @("zutil.c", "zutil.h", "zlib.h", "zconf.h")) {
+        Copy-Item -LiteralPath (Join-Path $ZlibSource $file) -Destination $zlibDir.FullName
+    }
+    $zlibFlags = "/DPVZ2_GUEST_ZLIB /DZ_SOLO /Iobj\zlib"
+    $zlibObject = "obj\zutil.obj"
+    $zlibCompile = "cl /nologo /c /MD /O2 /W3 /DZ_SOLO /DWINAPI_FAMILY=WINAPI_FAMILY_APP /Fo$zlibObject obj\zlib\zutil.c`r`nif errorlevel 1 exit /b 1"
+}
 
 $cmd = @"
 @echo off
@@ -107,9 +121,10 @@ call "$vcvars" x64 store 10.0.26100.0 >nul
 if errorlevel 1 exit /b 1
 cd /d "%~dp0"
 if errorlevel 1 exit /b 1
-cl /nologo /c /std:c++17 /EHsc /MD /O2 /W3 /permissive- /DWINAPI_FAMILY=WINAPI_FAMILY_APP /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Foobj\ /Fdobj\phase0.pdb $rel\main.cpp $rel\platform.cpp $rel\render.cpp $rel\net.cpp $rel\guest.cpp $rel\fulltrust_stub.cpp
+$zlibCompile
+cl /nologo /c /std:c++17 /EHsc /MD /O2 /W3 /permissive- /DWINAPI_FAMILY=WINAPI_FAMILY_APP /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 $zlibFlags /Foobj\ /Fdobj\phase0.pdb $rel\main.cpp $rel\platform.cpp $rel\render.cpp $rel\net.cpp $rel\guest.cpp $rel\fulltrust_stub.cpp
 if errorlevel 1 exit /b 1
-link /nologo /OUT:stage\$exeName /SUBSYSTEM:WINDOWS /APPCONTAINER /ENTRY:wWinMainCRTStartup /PDB:obj\phase0-link.pdb /IMPLIB:obj\phase0.lib obj\main.obj obj\platform.obj obj\render.obj obj\net.obj obj\guest.obj obj\fulltrust_stub.obj WindowsApp.lib d3d11.lib ws2_32.lib
+link /nologo /OUT:stage\$exeName /SUBSYSTEM:WINDOWS /APPCONTAINER /ENTRY:wWinMainCRTStartup /PDB:obj\phase0-link.pdb /IMPLIB:obj\phase0.lib obj\main.obj obj\platform.obj obj\render.obj obj\net.obj obj\guest.obj obj\fulltrust_stub.obj $zlibObject WindowsApp.lib d3d11.lib ws2_32.lib
 if errorlevel 1 exit /b 1
 cl /nologo /c /std:c++17 /EHsc /MD /O2 /W3 /permissive- /DWINAPI_FAMILY=WINAPI_FAMILY_APP /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /Foobj\probe\ /Fdobj\probe.pdb $rel\probe\phase0_probe.cpp
 if errorlevel 1 exit /b 1

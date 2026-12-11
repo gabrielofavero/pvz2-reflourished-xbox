@@ -7,11 +7,12 @@ An in-development port of *Plants vs. Zombies 2: Reflourished* 1.5.0 for Xbox De
 ## Current status
 
 - **Xbox:** the UWP host, packaged translated code, guest memory, host-call dispatch, and a baked-hook self-test have passed on console. [Console bring-up](docs/PHASE0.md) · [AOT testing](docs/PHASE1.md)
-- **Startup on Windows (0.10.0.0):** Nimble and the game return JNI 1.6 and 1.4, respectively. The game registers four natives, and 398 baked hook slots resolve to translated replacements before a mod constructor reaches `pthread_create`. [Handoff and measured results](docs/HANDOFF.md)
+- **Startup on Windows and Xbox (0.10.0.0):** Nimble and the game return JNI 1.6 and 1.4, respectively. The game registers four natives, and 398 baked hook slots resolve to translated replacements before a mod constructor reaches `pthread_create`. [Handoff and measured results](docs/HANDOFF.md)
+- **Startup on Windows (0.11.0.0):** all 1,087 constructors complete with a guest worker and zero AOT dispatch misses. The mod installs 452 of 453 baked hooks during startup. [Handoff and measured results](docs/HANDOFF.md)
 
 ## Remaining work
 
-1. **Finish native startup.** Add guest thread support, complete the mod's initialization, and compare the installed hooks with the pinned table on Windows and Xbox.
+1. **Verify native startup on Xbox.** Confirm the constructor result and trace the remaining baked hook as the driver takes the guest through first launch.
 2. **Reach the title screen on Xbox.** Wire the game driver to an Xbox-compatible ANGLE build and the CoreWindow surface. Make the player's OBB readable and track translation misses until the guest reaches `Native_onDrawFrame` and renders the title screen.
 3. **Make gameplay usable.** Add controller navigation and gameplay inputs, implement audio and network services, and verify save persistence and suspend/resume through a full level on console.
 4. **Prepare a release.** Validate clean builds and sideloading, document how players supply their game files, and automate the build and packaging checks.
@@ -42,18 +43,21 @@ git clone --depth 1 --branch v1.5.7 https://github.com/oenderg/Reflourished-Darw
 
 Adjust the example paths for your machine. To include recorded desktop misses, pass the generated hints directory as `-Hints` to `build-guest.ps1`. [Coverage loop](docs/HANDOFF.md#what-to-run)
 
+Use the zlib 1.3.1 source tree prepared by the pinned Darwin checkout's `runtime/win/fetch-zlib.sh`. The desktop-host build also prepares it under the work root's `zdeps` directory. Both startup probes use it to answer the guest's `zlibVersion` call.
+
 ```powershell
 $msys = 'D:\msys64'
 $work = 'D:\snx'
 $layout = 'D:\reflourished-apk\lib\arm64-v8a\layout-1.5.0.txt'
 $guest = Join-Path $work 'guest-build'
 $probe = Join-Path $work 'aot-probe'
+$zlib = Join-Path $work 'zdeps\zlib-1.3.1'
 
 .\scripts\build-translator.ps1 -Msys2Root $msys -WorkRoot $work
 .\scripts\build-guest.ps1 -Layout $layout -Msys2Root $msys -WorkRoot $work `
     -Hooks .\deps\reflourished-darwin\data\hooks-1.5.0.json
-.\scripts\build-aot-probe.ps1 -Msys2Root $msys -WorkRoot $work
-.\scripts\build-phase0.ps1 -Version 0.10.0.0 `
+.\scripts\build-aot-probe.ps1 -Msys2Root $msys -WorkRoot $work -ZlibSource $zlib
+.\scripts\build-phase0.ps1 -Version 0.11.0.0 -ZlibSource $zlib `
     -AotDll "$guest\pvz2_native.dll" -RealGuestImage "$guest\pvz2_guest.img" `
     -AotExecDll "$probe\snx_probe_image.dll" -GuestImage "$probe\snx_probe.img"
 ```
@@ -71,7 +75,7 @@ Install the development certificate if your Xbox does not already trust it. Set 
 ```powershell
 $console = '<Xbox IPv4 address>'
 .\scripts\xbox-run.ps1 -ConsoleIp $console -Deploy `
-    -Package .\out\PvZ2Reflourished.Phase0_0.10.0.0_x64.appx
+    -Package .\out\PvZ2Reflourished.Phase0_0.11.0.0_x64.appx
 ```
 
 Launch **PvZ2 Phase 0** from Dev Home. The tested Device Portal build refused remote launch and file access for sideloaded apps. While the app is open, read its JSON report over TCP port 27500. An early report may precede the startup check. Reconnect after the probes finish and inspect `guest_image` and `game_startup`.

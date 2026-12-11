@@ -30,6 +30,9 @@
 
 .PARAMETER Python
     The Python that runs tools\elf-image.py.
+
+.PARAMETER ZlibSource
+    Optional zlib source directory used by the Windows startup probe.
 #>
 [CmdletBinding()]
 param(
@@ -37,7 +40,8 @@ param(
     [string]$WorkRoot  = (Join-Path $env:SystemDrive 'snx'),
     [string]$OutDir = '',
     [string]$Base = '0x10000000',
-    [string]$Python = 'python'
+    [string]$Python = 'python',
+    [string]$ZlibSource = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -161,7 +165,15 @@ if (Test-Path $vswhere) {
     if ($vs) {
         Say 'building aotprobe (desktop instrument)'
         $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
-        $cmd = "@echo off`r`ncall `"$vcvars`" >nul`r`ncl /nologo /O2 /W3 /Fe:`"$probeExe`" `"$(Join-Path $repo 'tools\aotprobe.c')`" /link /SUBSYSTEM:CONSOLE`r`n"
+        $zlibArgs = ''
+        if ($ZlibSource) {
+            $zlibDir = New-Item -ItemType Directory -Force -Path (Join-Path $OutDir 'zlib')
+            foreach ($file in @('zutil.c', 'zutil.h', 'zlib.h', 'zconf.h')) {
+                Copy-Item -LiteralPath (Join-Path $ZlibSource $file) -Destination $zlibDir.FullName
+            }
+            $zlibArgs = '/DPVZ2_GUEST_ZLIB /DZ_SOLO /Izlib zlib\zutil.c'
+        }
+        $cmd = "@echo off`r`ncall `"$vcvars`" >nul`r`ncd /d `"%~dp0`"`r`ncl /nologo /O2 /W3 /Fe:aotprobe.exe $zlibArgs `"$(Join-Path $repo 'tools\aotprobe.c')`" /link /SUBSYSTEM:CONSOLE`r`n"
         $cmdPath = Join-Path $OutDir 'build-aotprobe.cmd'
         Set-Content -Path $cmdPath -Value $cmd -Encoding ASCII
         & cmd.exe /c "`"$cmdPath`""

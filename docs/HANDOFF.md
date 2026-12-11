@@ -36,8 +36,22 @@ translated replacements. The probe completes 1,070 constructors. The next constr
 stops at `pthread_create` with guest thread entry `0x5a00017d45a8`, with zero AOT
 dispatch misses so far.
 
-The signed 0.10.0.0 package installed on Xbox. The console publishes `game_startup` on
-TCP 27500 after launching **PvZ2 Phase 0** from Dev Home.
+**Xbox startup (0.10.0.0):** the TCP report matched Windows after launch from Dev Home.
+The `guest_image` check passed, including the hook self-test `[7, 9, 7]` and zero hook lookup
+misses. The `game_startup` report recorded 1,070 completed constructors, the same JNI
+versions, four registrations, and 398 of 453 hooks installed. It stopped at
+`pthread_create` (SVC 293) with `stop_pc: 0`.
+
+**Desktop startup (0.11.0.0):** the detached guest worker starts with a separate CPU,
+stack, and TLS. The parent passes Nimble registration and OpenSSL initialization, and the
+zlib version query returns the linked library's version. The probe reports one worker
+started, all 1,087 constructors completed, both JNI versions, four native registrations,
+and zero dispatch misses. The AOT build includes relocated code pointers as entry points
+and translates 117,396 functions. The strict hook check still reports 452 of 453. The
+uninstalled hook is at guest address `0x5a0000b9a944`.
+
+The signed 0.11.0.0 package is installed on Xbox. Launch it from Dev Home to capture
+the matching console report.
 
 ## What to run
 
@@ -202,5 +216,7 @@ the real guest (entries, span_mb, dispatch_mb, guard/guard_again, word, stub_val
 counts, hook [before, after, trampoline], hook_miss, miss_pc/undef_pc, fault, ok).
 
 `game_startup` records both JNI versions, the number of registered natives and installed
-hooks, and the constructor count. `service` names the first unsupported host call. If
-translation stops first, use `stop_pc` with the coverage loop.
+hooks, the constructor count, and the number of guest workers started and exited.
+`first_uninstalled_hook` names the first baked slot without a translated replacement.
+`service` names the first unsupported host call. If translation stops first, use
+`stop_pc` with the coverage loop.

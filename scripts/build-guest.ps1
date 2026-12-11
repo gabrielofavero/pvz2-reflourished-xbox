@@ -105,6 +105,7 @@ $constructors = @(
 )
 $startup = Join-Path $OutDir 'startup-entries.txt'
 $startupPcs = @($constructors) + @($geo.symbols.'libNimble.so:JNI_OnLoad'.address, $geo.symbols.'libPVZ2.so:JNI_OnLoad'.address)
+$startupPcs += @($geo.code_relocations)
 $startupPcs | ForEach-Object { '{0:x}' -f [uint64]$_ } | Set-Content -Path $startup -Encoding ascii
 Say ("image {0:N1} MB, base 0x{1:x}, span 0x{2:x}" -f ($geo.image_span / 1MB), $geo.image_base, $geo.image_span)
 Say ("stubs {0}, base 0x{1:x}, host symbols {2}" -f $stubTable.count, $stubTable.base, ($stubTable.stubs.Count - 1))

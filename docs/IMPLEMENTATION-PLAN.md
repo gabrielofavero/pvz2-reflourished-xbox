@@ -14,7 +14,8 @@ Xbox Series is the measured target. Validate Xbox One separately before listing 
 | 0.7.0.0 and 0.8.0.0 on Xbox | Relocated guest memory and host calls passed. The baked-hook self-test dispatched to a replacement and back through its trampoline. [Phase 1 results](PHASE1.md) |
 | 0.9.0.0 on Windows | The AOT image translated 103,161 functions. The guest ran all 1,046 pre-JNI constructors and entered `libPVZ2.so`'s `JNI_OnLoad`. The first unsupported JNI call was `FindClass` for `com/popcap/SexyAppFramework/AndroidGameApp`. [Handoff](HANDOFF.md) |
 | 0.9.0.0 on Xbox | The guest and baked-hook probes passed. Startup matched the Windows result and stopped at `JNI.FindClass`. [Handoff](HANDOFF.md) |
-| 0.10.0.0 on Windows | Nimble returned JNI 1.6 and the game returned JNI 1.4. The host verified four registrations and 398 of 453 baked hook slots before the mod reached `pthread_create`. [Handoff](HANDOFF.md) |
+| 0.10.0.0 on Windows and Xbox | Nimble returned JNI 1.6 and the game returned JNI 1.4. Both hosts verified four registrations and 398 of 453 baked hook slots before the mod reached `pthread_create` after 1,070 constructors. [Handoff](HANDOFF.md) |
+| 0.11.0.0 on Windows | A guest worker started and all 1,087 constructors completed with zero dispatch misses. The strict hook check recorded 452 of 453 hooks installed. [Handoff](HANDOFF.md) |
 
 ### Xbox constraints that affect the design
 
@@ -54,8 +55,8 @@ The pinned Reflourished-Darwin checkout supplies the driver, Java contract, star
 ### 2A. Complete native startup
 
 1. The startup probe now follows Reflourished-Darwin's JNI load order and verifies the three classes and four native signatures used by the game. It also services Nimble's class loader calls.
-2. Implement guest pthread execution with a separate guest CPU, stack, and thread-local state, and keep the shared image and dispatch table alive until every guest thread has stopped. The mod currently requests a detached guest thread during startup. Continue using `aotprobe startup` and the console's `game_startup` report to identify the next unsupported service. The `statfs` implementation remains pending.
-3. Complete the mod's constructors and compare the live hook results with the full 1.5.0 table. Record how many hooks the mod installs during startup and how many first appear later in the game.
+2. The startup probe runs guest pthreads with a separate CPU, stack, and thread-local state and waits for them to stop before releasing the shared image. With zlib linked, the full constructor sequence passes on Windows. Confirm it on Xbox using `game_startup`. The `statfs` implementation remains pending.
+3. Trace the remaining baked hook at `0x5a0000b9a944` as the driver takes the guest through first launch. The other 452 hooks were installed during the constructor sequence.
 
 ### 2B. Render the first frame and title screen
 

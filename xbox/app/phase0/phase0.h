@@ -166,8 +166,9 @@ typedef struct phase0_metrics {
     const char *boot_service;
     unsigned boot_constructors;
     unsigned boot_natives_registered, boot_hooks_installed, boot_hooks_baked;
+    unsigned boot_threads_started, boot_threads_exited;
     int boot_ok;
-    unsigned long long boot_entry, boot_stop_pc;
+    unsigned long long boot_entry, boot_stop_pc, boot_worker_entry, boot_first_uninstalled_hook;
 } phase0_metrics;
 
 /* ---- paths, log, report ------------------------------------------------- */

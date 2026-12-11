@@ -7,6 +7,7 @@
  *
  * SPDX-License-Identifier: MIT
  */
+#include <winsock2.h>
 #include "phase0.h"
 
 #include "../../guest/pvz2_guest.h"
@@ -31,6 +32,9 @@
 #include <string.h>
 #include <time.h>
 #include <wchar.h>
+#ifdef PVZ2_GUEST_ZLIB
+#include <zlib.h>
+#endif
 
 namespace {
 
@@ -842,6 +846,10 @@ void phase0_guest_image_probe(phase0_metrics *m)
         m->boot_natives_registered = result.natives_registered;
         m->boot_hooks_installed = result.hooks_installed;
         m->boot_hooks_baked = HOOK_SITES_COUNT;
+        m->boot_threads_started = result.threads_started;
+        m->boot_threads_exited = result.threads_exited;
+        m->boot_worker_entry = result.worker_entry;
+        m->boot_first_uninstalled_hook = result.first_uninstalled_hook;
         m->boot_ok = result.ok && g_guest_state.hook_miss == 0;
         m->boot_fault = result.fault;
         m->boot_unhandled_svc = result.unhandled_svc;
@@ -850,6 +858,10 @@ void phase0_guest_image_probe(phase0_metrics *m)
                           g_guest_state.undef_pc ? g_guest_state.undef_pc : g_guest_state.brk_pc;
         const char *name = startup_service_name(result.unhandled_svc);
         m->boot_service = name;
+        phase0_log("guest threads: started=%u exited=%u worker stop entry=0x%llx",
+                   result.threads_started, result.threads_exited, result.worker_entry);
+        if (result.first_uninstalled_hook) phase0_log("first uninstalled hook: 0x%llx",
+                                                     result.first_uninstalled_hook);
         phase0_log("game startup: constructors=%u JNI entered=%d version=0x%x natives=%u hooks=%u/%u entry=0x%llx fault=%d svc=%d (%s) stop=0x%llx",
                    result.constructors, result.jni_entered, result.jni_version, result.natives_registered,
                    result.hooks_installed, HOOK_SITES_COUNT, result.entry, result.fault,

@@ -33,11 +33,15 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include <winsock2.h>
 #include <windows.h>
 #include <bcrypt.h>
 #include <ctype.h>
 #include <locale.h>
 #include <time.h>
+#ifdef PVZ2_GUEST_ZLIB
+#include <zlib.h>
+#endif
 
 /* library.c's Descriptor, field for field */
 typedef struct {
@@ -724,11 +728,15 @@ static int run_real_guest(const char *dll_path, const char *img_path, guest_answ
     const guest_startup_result result = startup_run(disp, lo, cpu, scratch, call_startup_entry);
     g_guest = NULL;
     printf("Nimble JNI version: 0x%x\n", result.nimble_jni_version);
+    printf("guest threads: started=%u exited=%u worker stop entry=0x%llx\n",
+           result.threads_started, result.threads_exited, result.worker_entry);
     printf("game startup: constructors=%u JNI entered=%d version=0x%x natives=%u hooks=%u/%u entry=0x%llx fault=%d svc=%d (%s)\n",
            result.constructors, result.jni_entered, result.jni_version, result.natives_registered,
            result.hooks_installed, HOOK_SITES_COUNT, result.entry, result.fault,
            result.unhandled_svc, startup_service_name(result.unhandled_svc));
     if (result.detail[0]) printf("startup service argument: %s\n", result.detail);
+    if (result.first_uninstalled_hook)
+        printf("first uninstalled baked hook: 0x%llx\n", result.first_uninstalled_hook);
     printf("startup stops: miss=0x%llx undef=0x%llx brk=0x%llx\n",
            stops.miss_pc, stops.undef_pc, stops.brk_pc);
     return result.ok && !stops.hook_miss;

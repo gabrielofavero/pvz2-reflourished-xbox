@@ -6,21 +6,29 @@
 #ifdef SNX_GUEST_CTORS_BEFORE_JNI
 
 #pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "ws2_32.lib")
 
 enum {
     STARTUP_VM_GET_ENV = 3840,
     STARTUP_JNI_BASE = 3848,
     STARTUP_JNI_SLOTS = 233,
     JNI_FIND_CLASS = 6,
+    JNI_PUSH_LOCAL_FRAME = 19,
+    JNI_POP_LOCAL_FRAME = 20,
     JNI_NEW_GLOBAL_REF = 21,
     JNI_DELETE_LOCAL_REF = 23,
     JNI_GET_METHOD_ID = 33,
     JNI_CALL_OBJECT_METHOD_V = 35,
+    JNI_GET_STATIC_METHOD_ID = 113,
+    JNI_CALL_STATIC_VOID_METHOD = 141,
+    JNI_CALL_STATIC_VOID_METHOD_V = 142,
+    JNI_NEW_STRING_UTF = 167,
     JNI_REGISTER_NATIVES = 215,
     JNI_EXCEPTION_CHECK = 228,
     JNI_VERSION_1_4 = 0x10004,
     JNI_VERSION_1_6 = 0x10006,
     STARTUP_RANDOM_FD = 3,
+    STARTUP_SOCKET_FD_BASE = 4,
 };
 
 enum {
@@ -30,9 +38,11 @@ enum {
     CLASS_NIMBLE_CALLBACK,
     CLASS_CLASS,
     CLASS_CLASS_LOADER,
+    CLASS_NIMBLE_REGISTRAR,
     REF_CLASS_LOADER,
     METHOD_GET_CLASS_LOADER,
     METHOD_LOAD_CLASS,
+    METHOD_REGISTER_COMPONENT,
 };
 
 #define STARTUP_EXCEPTION ((DWORD)0xE0565A32)
@@ -45,10 +55,14 @@ typedef struct {
     int nimble_jni_version;
     unsigned natives_registered;
     unsigned hooks_installed;
+    unsigned threads_started;
+    unsigned threads_exited;
     int ok;
     int fault;
     int unhandled_svc;
     unsigned long long entry;
+    unsigned long long worker_entry;
+    unsigned long long first_uninstalled_hook;
     char detail[128];
 } guest_startup_result;
 
@@ -69,6 +83,29 @@ typedef struct {
     char reserved[16];
 } startup_thread_attr;
 
+typedef struct startup_thread {
+    struct startup_thread *next;
+    HANDLE handle;
+    void *cpu;
+    void *stack_memory;
+    unsigned long long entry, argument, stack_top;
+    unsigned long long guest_errno, locale, exit_value;
+    unsigned id;
+    int started, exiting, finished, detached, joining, joined;
+    char error_text[96];
+} startup_thread;
+
+typedef struct startup_condition {
+    struct startup_condition *next;
+    unsigned long long address;
+    CONDITION_VARIABLE changed;
+} startup_condition;
+
+typedef struct {
+    DWORD index;
+    unsigned long long destructor;
+} startup_pthread_key;
+
 /* The native declarations used during libPVZ2's JNI_OnLoad, verified against
  * the pinned APK. The initialization signature also matches Darwin's driver. */
 #define SEXY_FRAMEWORK "com/popcap/SexyAppFramework/"
@@ -80,6 +117,7 @@ static const char *const kStartupClasses[] = {
     "com/ea/nimble/bridge/BaseNativeCallback",
     "java/lang/Class",
     "java/lang/ClassLoader",
+    "com/ea/nimble/bridge/NimbleCppComponentRegistrar",
 };
 static const struct {
     unsigned class_handle;
@@ -100,26 +138,44 @@ static const struct {
 
 #define STARTUP_NATIVE_COUNT (sizeof kStartupNatives / sizeof *kStartupNatives)
 
+typedef struct startup_string {
+    struct startup_string *next;
+    unsigned frame;
+    char text[1];
+} startup_string;
+
 typedef struct {
     guest_startup_result *result;
     HANDLE heap;
     unsigned long long vm;
     unsigned long long env;
+    startup_string *strings;
+    unsigned jni_frame;
     unsigned long long armcap_value;
-    unsigned long long guest_errno;
+    unsigned long long openssl_conf_value;
     unsigned long long guest_lconv;
     unsigned long long native_pc[STARTUP_NATIVE_COUNT];
     void **dispatch;
     unsigned long long code_lo, code_hi;
     unsigned long long maps_handle;
+    unsigned long long null_handle;
     size_t maps_cursor, maps_size;
     char maps[512];
     int random_open;
+    int null_open, null_eof;
+    SOCKET sockets[16];
+    int winsock_ready;
     startup_sigaction signals[65];
     startup_exit_callback *exit_callbacks;
     _locale_t c_locale;
-    unsigned long long thread_locale;
-    DWORD pthread_keys[8];
+    CRITICAL_SECTION execution;
+    CONDITION_VARIABLE thread_changed;
+    startup_thread main_thread;
+    startup_thread *workers;
+    startup_condition *conditions;
+    unsigned worker_count;
+    int stopping, worker_fault;
+    startup_pthread_key pthread_keys[8];
     unsigned pthread_key_count;
 } guest_startup_state;
 
@@ -131,6 +187,8 @@ static const char *startup_service_name(int imm)
     if (imm == STARTUP_JNI_BASE + JNI_FIND_CLASS) return "JNI.FindClass";
     if (imm == STARTUP_JNI_BASE + JNI_GET_METHOD_ID) return "JNI.GetMethodID";
     if (imm == STARTUP_JNI_BASE + JNI_CALL_OBJECT_METHOD_V) return "JNI.CallObjectMethodV";
+    if (imm == STARTUP_JNI_BASE + JNI_GET_STATIC_METHOD_ID) return "JNI.GetStaticMethodID";
+    if (imm == STARTUP_JNI_BASE + JNI_NEW_STRING_UTF) return "JNI.NewStringUTF";
     if (imm == STARTUP_JNI_BASE + JNI_REGISTER_NATIVES) return "JNI.RegisterNatives";
     if (imm >= STARTUP_JNI_BASE && imm < STARTUP_JNI_BASE + STARTUP_JNI_SLOTS)
         return "JNI environment";
@@ -144,6 +202,21 @@ static void *startup_host_ptr(void *cpu, unsigned long long address)
     return (void *)((uintptr_t)*(void **)((char *)cpu + SNX_CPU_MEM) + (uintptr_t)address);
 }
 
+static unsigned long long startup_guest_ptr(void *cpu, const void *ptr)
+{
+    return (uintptr_t)ptr - (uintptr_t)startup_host_ptr(cpu, 0);
+}
+
+static startup_thread *startup_current_thread(void *cpu)
+{
+    return *(startup_thread **)((char *)cpu + SNX_CPU_THREAD);
+}
+
+static void startup_set_errno(void *cpu, int error)
+{
+    *(int32_t *)startup_host_ptr(cpu, startup_current_thread(cpu)->guest_errno) = error;
+}
+
 static void startup_stop(void)
 {
     if (startup.result) RaiseException(STARTUP_EXCEPTION, EXCEPTION_NONCONTINUABLE, 0, NULL);
@@ -155,6 +228,16 @@ static int startup_has_code(unsigned long long pc)
            startup.dispatch[(pc - startup.code_lo) >> 2] != NULL;
 }
 
+static uint64_t startup_unix_ticks(void)
+{
+    FILETIME time;
+    GetSystemTimePreciseAsFileTime(&time);
+    return (((uint64_t)time.dwHighDateTime << 32) | time.dwLowDateTime)
+           - UINT64_C(116444736000000000);
+}
+
+#include "guest_startup_threads.h"
+
 static void startup_hook_failure(uint32_t imm, unsigned long long site,
                                  unsigned long long replacement)
 {
@@ -163,6 +246,23 @@ static void startup_hook_failure(uint32_t imm, unsigned long long site,
     snprintf(startup.result->detail, sizeof startup.result->detail,
              "hook site 0x%llx, replacement 0x%llx", site, replacement);
     startup_stop();
+}
+
+static startup_string **startup_string_ref(void *cpu, unsigned long long handle)
+{
+    startup_string **ref = &startup.strings;
+    while (*ref && startup_guest_ptr(cpu, *ref) != handle) ref = &(*ref)->next;
+    return ref;
+}
+
+/* The AArch64 va_list has three guest pointers, followed by two signed
+ * offsets. The first object argument uses the GP save area if it has space. */
+static unsigned long long startup_jni_object_arg(void *cpu, unsigned long long args)
+{
+    const unsigned long long *addresses = (const unsigned long long *)startup_host_ptr(cpu, args);
+    const int32_t gp_offset = ((const int32_t *)(addresses + 3))[0];
+    const unsigned long long next = gp_offset < 0 ? addresses[1] + gp_offset : addresses[0];
+    return *(const unsigned long long *)startup_host_ptr(cpu, next);
 }
 
 static int startup_jni(void *cpu, unsigned slot, unsigned long long *x)
@@ -184,7 +284,42 @@ static int startup_jni(void *cpu, unsigned slot, unsigned long long *x)
         x[0] = x[1];
         return 1;
     }
-    if (slot == JNI_DELETE_LOCAL_REF && x[1] <= REF_CLASS_LOADER) return 1;
+    /* Class handles are stable. The temporary string objects belong to a local frame. */
+    if (slot == JNI_PUSH_LOCAL_FRAME && (int32_t)x[1] >= 0) {
+        ++startup.jni_frame;
+        x[0] = 0;
+        return 1;
+    }
+    if (slot == JNI_POP_LOCAL_FRAME && startup.jni_frame) {
+        startup_string *keep = *startup_string_ref(cpu, x[1]);
+        if (x[1] > REF_CLASS_LOADER && !keep) return 0;
+        startup_string **ref = &startup.strings;
+        while (*ref) {
+            startup_string *string = *ref;
+            if (string->frame != startup.jni_frame) {
+                ref = &string->next;
+            } else if (string == keep) {
+                --string->frame;
+                ref = &string->next;
+            } else {
+                *ref = string->next;
+                HeapFree(startup.heap, 0, string);
+            }
+        }
+        --startup.jni_frame;
+        x[0] = x[1];
+        return 1;
+    }
+    if (slot == JNI_DELETE_LOCAL_REF) {
+        if (x[1] <= REF_CLASS_LOADER) return 1;
+        startup_string **ref = startup_string_ref(cpu, x[1]);
+        if (*ref) {
+            startup_string *string = *ref;
+            *ref = string->next;
+            HeapFree(startup.heap, 0, string);
+            return 1;
+        }
+    }
     if (slot == JNI_GET_METHOD_ID && x[1] && x[1] < class_count && x[2] && x[3]) {
         const char *name = (const char *)startup_host_ptr(cpu, x[2]);
         const char *sig = (const char *)startup_host_ptr(cpu, x[3]);
@@ -201,13 +336,62 @@ static int startup_jni(void *cpu, unsigned slot, unsigned long long *x)
         snprintf(startup.result->detail, sizeof startup.result->detail, "%.48s.%.30s %.40s",
                  kStartupClasses[x[1]], name, sig);
     }
+    if (slot == JNI_GET_STATIC_METHOD_ID && x[1] && x[1] < class_count && x[2] && x[3]) {
+        const char *name = (const char *)startup_host_ptr(cpu, x[2]);
+        const char *sig = (const char *)startup_host_ptr(cpu, x[3]);
+        if (x[1] == CLASS_NIMBLE_REGISTRAR && !strcmp(name, "register") &&
+            !strcmp(sig, "(Ljava/lang/String;)V")) {
+            x[0] = METHOD_REGISTER_COMPONENT;
+            return 1;
+        }
+        snprintf(startup.result->detail, sizeof startup.result->detail, "%.56s.%.24s %.44s",
+                 kStartupClasses[x[1]], name, sig);
+    }
+    if ((slot == JNI_CALL_STATIC_VOID_METHOD || slot == JNI_CALL_STATIC_VOID_METHOD_V) &&
+        x[1] == CLASS_NIMBLE_REGISTRAR && x[2] == METHOD_REGISTER_COMPONENT) {
+        const unsigned long long name = slot == JNI_CALL_STATIC_VOID_METHOD_V && x[3] ?
+            startup_jni_object_arg(cpu, x[3]) : x[3];
+        /* Darwin's native driver supplies Nimble services directly. Its
+         * NimbleCppComponentRegistrar.register handler also returns void. */
+        if (*startup_string_ref(cpu, name)) return 1;
+    }
     if (slot == JNI_CALL_OBJECT_METHOD_V && x[1] == CLASS_NIMBLE_CALLBACK &&
         x[2] == METHOD_GET_CLASS_LOADER) {
         x[0] = REF_CLASS_LOADER;
         return 1;
     }
+    if (slot == JNI_CALL_OBJECT_METHOD_V && x[1] == REF_CLASS_LOADER &&
+        x[2] == METHOD_LOAD_CLASS && x[3]) {
+        const startup_string *name = *startup_string_ref(cpu, startup_jni_object_arg(cpu, x[3]));
+        if (!name) return 0;
+        for (size_t i = 1; i < class_count; ++i) {
+            const char *expected = kStartupClasses[i];
+            const char *actual = name->text;
+            while (*expected && *actual == (*expected == '/' ? '.' : *expected)) {
+                ++expected;
+                ++actual;
+            }
+            if (!*actual && !*expected) {
+                x[0] = i;
+                return 1;
+            }
+        }
+        snprintf(startup.result->detail, sizeof startup.result->detail, "%.127s", name->text);
+    }
     if (slot == JNI_EXCEPTION_CHECK) {
         x[0] = 0;
+        return 1;
+    }
+    if (slot == JNI_NEW_STRING_UTF && x[1]) {
+        const char *text = (const char *)startup_host_ptr(cpu, x[1]);
+        const size_t size = strlen(text) + 1;
+        startup_string *string = (startup_string *)HeapAlloc(startup.heap, 0, sizeof *string + size);
+        if (!string) return 0;
+        string->frame = startup.jni_frame;
+        string->next = startup.strings;
+        memcpy(string->text, text, size);
+        startup.strings = string;
+        x[0] = startup_guest_ptr(cpu, string);
         return 1;
     }
     if (slot == JNI_REGISTER_NATIVES && x[1] && x[1] < class_count &&
@@ -237,11 +421,6 @@ static int startup_jni(void *cpu, unsigned slot, unsigned long long *x)
         return 1;
     }
     return 0;
-}
-
-static void startup_set_errno(void *cpu, int error)
-{
-    *(int32_t *)startup_host_ptr(cpu, startup.guest_errno) = error;
 }
 
 static void startup_mbsrtowcs(void *cpu, unsigned long long *x)
@@ -311,6 +490,100 @@ static int startup_maps(void *cpu, const char *name, unsigned long long *x)
     return 0;
 }
 
+static int startup_null_file(void *cpu, const char *name, unsigned long long *x)
+{
+    if (!strcmp(name, "fopen") && x[0] && x[1] &&
+        !strcmp((const char *)startup_host_ptr(cpu, x[0]), "/dev/null")) {
+        const char *mode = (const char *)startup_host_ptr(cpu, x[1]);
+        if (strcmp(mode, "r") && strcmp(mode, "rb") && strcmp(mode, "rt")) return 0;
+        startup.null_open = 1;
+        startup.null_eof = 0;
+        x[0] = startup.null_handle;
+        return 1;
+    }
+    if (!startup.null_open) return 0;
+    if ((!strcmp(name, "fgets") && x[2] == startup.null_handle) ||
+        (!strcmp(name, "fread") && x[3] == startup.null_handle)) {
+        if (strcmp(name, "fread") || (x[1] && x[2])) startup.null_eof = 1;
+        x[0] = 0;
+        return 1;
+    }
+    if (x[0] != startup.null_handle) return 0;
+    if (!strcmp(name, "fclose")) {
+        startup.null_open = 0;
+    } else if (!strcmp(name, "fgetc")) {
+        startup.null_eof = 1;
+        x[0] = (uint32_t)EOF;
+        return 1;
+    } else if (!strcmp(name, "feof")) {
+        x[0] = startup.null_eof;
+        return 1;
+    } else if (strcmp(name, "ferror")) {
+        return 0;
+    }
+    x[0] = 0;
+    return 1;
+}
+
+static void startup_socket_error(void *cpu, unsigned long long *x, int error)
+{
+    startup_set_errno(cpu, error);
+    x[0] = (uint32_t)-1;
+}
+
+static int startup_socket_svc(void *cpu, const char *name, unsigned long long *x)
+{
+    const size_t count = sizeof startup.sockets / sizeof *startup.sockets;
+    if (!strcmp(name, "socket")) {
+        /* Bionic uses 10 for AF_INET6. These are ordinary IP sockets;
+         * keep socket handles separate from guest stdio and file descriptors. */
+        const int domain = x[0] == 10 ? AF_INET6 : x[0] == 2 ? AF_INET : 0;
+        const int type = (int32_t)x[1];
+        if (!domain || (type != SOCK_DGRAM && type != SOCK_STREAM)) return 0;
+        if (!startup.winsock_ready) {
+            WSADATA info;
+            if (WSAStartup(MAKEWORD(2, 2), &info) != 0) {
+                startup_socket_error(cpu, x, 100); /* ENETDOWN */
+                return 1;
+            }
+            startup.winsock_ready = 1;
+            for (size_t i = 0; i < count; ++i) startup.sockets[i] = INVALID_SOCKET;
+        }
+        size_t slot = 0;
+        while (slot < count && startup.sockets[slot] != INVALID_SOCKET) ++slot;
+        if (slot == count) {
+            startup_socket_error(cpu, x, 24); /* EMFILE */
+            return 1;
+        }
+        const SOCKET handle = socket(domain, type, (int32_t)x[2]);
+        if (handle == INVALID_SOCKET) {
+            int error = WSAGetLastError();
+            if (error >= WSABASEERR + 1 && error <= WSABASEERR + 34) error -= WSABASEERR;
+            else if (error == WSAEAFNOSUPPORT) error = 97;
+            else if (error == WSAEPROTONOSUPPORT) error = 93;
+            else if (error == WSAENOBUFS) error = 105;
+            else error = 5; /* EIO */
+            startup_socket_error(cpu, x, error);
+        } else {
+            startup.sockets[slot] = handle;
+            x[0] = STARTUP_SOCKET_FD_BASE + slot;
+        }
+        return 1;
+    }
+    const unsigned long long index = x[0] - STARTUP_SOCKET_FD_BASE;
+    if (!strcmp(name, "close") && startup.winsock_ready && index < count &&
+        startup.sockets[index] != INVALID_SOCKET) {
+        if (closesocket(startup.sockets[index]) == 0) {
+            startup.sockets[index] = INVALID_SOCKET;
+            x[0] = 0;
+        } else {
+            startup_socket_error(cpu, x, 5); /* EIO */
+        }
+        return 1;
+    }
+    return 0;
+}
+
 static void startup_svc(void *cpu, uint32_t imm)
 {
     unsigned long long *x = cpu_x(cpu);
@@ -319,17 +592,37 @@ static void startup_svc(void *cpu, uint32_t imm)
         const uint32_t version = (uint32_t)x[2];
         if (version != 0x10002 && version != JNI_VERSION_1_4 && version != JNI_VERSION_1_6) {
             x[0] = (uint32_t)-3;  /* JNI_EVERSION */
-        } else {
+        } else if (startup_current_thread(cpu) == &startup.main_thread) {
             *(unsigned long long *)startup_host_ptr(cpu, x[1]) = startup.env;
             x[0] = 0;
+        } else {
+            *(unsigned long long *)startup_host_ptr(cpu, x[1]) = 0;
+            x[0] = (uint32_t)-2; /* JNI_EDETACHED */
         }
         return;
     }
     if (imm >= STARTUP_JNI_BASE && imm < STARTUP_JNI_BASE + STARTUP_JNI_SLOTS &&
         startup_jni(cpu, imm - STARTUP_JNI_BASE, x)) return;
+#ifdef PVZ2_GUEST_ZLIB
+    if (name && !strcmp(name, "zlibVersion")) {
+        x[0] = startup_guest_ptr(cpu, zlibVersion());
+        return;
+    }
+#endif
     if (name && startup_maps(cpu, name, x)) return;
+    if (name && startup_null_file(cpu, name, x)) return;
+    if (name && startup_socket_svc(cpu, name, x)) return;
+    if (name && !strcmp(name, "fopen") && x[0] && x[1]) {
+        snprintf(startup.result->detail, sizeof startup.result->detail, "%.108s (%.12s)",
+                 (const char *)startup_host_ptr(cpu, x[0]), (const char *)startup_host_ptr(cpu, x[1]));
+    }
+    if (name && !strcmp(name, "socket")) {
+        snprintf(startup.result->detail, sizeof startup.result->detail,
+                 "domain %u, type 0x%x, protocol %u, caller 0x%llx",
+                 (uint32_t)x[0], (uint32_t)x[1], (uint32_t)x[2], x[30]);
+    }
     if (name && !strcmp(name, "__errno")) {
-        x[0] = startup.guest_errno;
+        x[0] = startup_current_thread(cpu)->guest_errno;
         return;
     }
     if (name && !strcmp(name, "sigaction")) {
@@ -387,6 +680,12 @@ static void startup_svc(void *cpu, uint32_t imm)
         x[0] = found ? x[0] + (found - haystack) : 0;
         return;
     }
+    if (name && !strcmp(name, "strchr")) {
+        const char *start = (const char *)startup_host_ptr(cpu, x[0]);
+        const char *found = strchr(start, (int)x[1]);
+        x[0] = found ? startup_guest_ptr(cpu, found) : 0;
+        return;
+    }
     if (name && (!strcmp(name, "malloc") || !strcmp(name, "calloc"))) {
         const int zero = name[0] == 'c';
         size_t bytes = (size_t)x[0];
@@ -400,6 +699,17 @@ static void startup_svc(void *cpu, uint32_t imm)
     }
     if (name && !strcmp(name, "free")) {
         if (x[0]) HeapFree(startup.heap, 0, startup_host_ptr(cpu, x[0]));
+        return;
+    }
+    if (name && !strcmp(name, "realloc")) {
+        void *old = x[0] ? startup_host_ptr(cpu, x[0]) : NULL;
+        const size_t bytes = (size_t)x[1];
+        void *next = NULL;
+        if (!old) next = HeapAlloc(startup.heap, 0, bytes ? bytes : 1);
+        else if (bytes) next = HeapReAlloc(startup.heap, 0, old, bytes);
+        else HeapFree(startup.heap, 0, old);
+        if (!next && (!old || bytes)) startup_set_errno(cpu, 12); /* ENOMEM */
+        x[0] = next ? startup_guest_ptr(cpu, next) : 0;
         return;
     }
     if (name && !strcmp(name, "__cxa_atexit")) {
@@ -430,8 +740,9 @@ static void startup_svc(void *cpu, uint32_t imm)
     if (name && !strcmp(name, "freelocale") && x[0] == (uintptr_t)startup.c_locale) return;
     if (name && !strcmp(name, "uselocale") &&
         (!x[0] || x[0] == (uintptr_t)startup.c_locale || x[0] == UINT64_MAX)) {
-        const unsigned long long previous = startup.thread_locale;
-        if (x[0]) startup.thread_locale = x[0];
+        startup_thread *thread = startup_current_thread(cpu);
+        const unsigned long long previous = thread->locale;
+        if (x[0]) thread->locale = x[0];
         x[0] = previous;
         return;
     }
@@ -505,10 +816,7 @@ static void startup_svc(void *cpu, uint32_t imm)
         return;
     }
     if (name && !strcmp(name, "gettimeofday") && !x[1]) {
-        FILETIME time;
-        GetSystemTimePreciseAsFileTime(&time);
-        const uint64_t ticks = (((uint64_t)time.dwHighDateTime << 32) | time.dwLowDateTime)
-                               - UINT64_C(116444736000000000);
+        const uint64_t ticks = startup_unix_ticks();
         int64_t *tv = (int64_t *)startup_host_ptr(cpu, x[0]);
         tv[0] = (int64_t)(ticks / 10000000);
         tv[1] = (int64_t)(ticks % 10000000 / 10);
@@ -539,9 +847,35 @@ static void startup_svc(void *cpu, uint32_t imm)
         x[0] = strlen((const char *)startup_host_ptr(cpu, x[0]));
         return;
     }
+    if (name && !strcmp(name, "strcpy")) {
+        const char *source = (const char *)startup_host_ptr(cpu, x[1]);
+        memcpy(startup_host_ptr(cpu, x[0]), source, strlen(source) + 1);
+        return;
+    }
     if (name && !strcmp(name, "strcmp")) {
         x[0] = (uint32_t)strcmp((const char *)startup_host_ptr(cpu, x[0]),
                                (const char *)startup_host_ptr(cpu, x[1]));
+        return;
+    }
+    if (name && !strcmp(name, "strerror")) {
+        startup_thread *thread = startup_current_thread(cpu);
+        const int error = (int32_t)x[0];
+        /* The common POSIX numbers agree with the CRT. The extensions used
+         * by the startup services have Android's numbering. */
+        const char *message = NULL;
+        switch (error) {
+        case 35: message = "Resource deadlock avoided"; break;
+        case 38: message = "Function not implemented"; break;
+        case 75: message = "Value too large for defined data type"; break;
+        case 84: message = "Illegal byte sequence"; break;
+        case 95: message = "Operation not supported"; break;
+        case 110: message = "Connection timed out"; break;
+        }
+        if (message) snprintf(thread->error_text, sizeof thread->error_text, "%s", message);
+        else if (error > 34 || error < 0 ||
+                 strerror_s(thread->error_text, sizeof thread->error_text, error) != 0)
+            snprintf(thread->error_text, sizeof thread->error_text, "Unknown error %d", error);
+        x[0] = startup_guest_ptr(cpu, thread->error_text);
         return;
     }
     if (name && !strcmp(name, "memcmp")) {
@@ -551,7 +885,9 @@ static void startup_svc(void *cpu, uint32_t imm)
     }
     if (name && !strcmp(name, "getenv")) {
         const char *key = (const char *)startup_host_ptr(cpu, x[0]);
-        x[0] = !strcmp(key, "OPENSSL_armcap") ? startup.armcap_value : 0;
+        if (!strcmp(key, "OPENSSL_armcap")) x[0] = startup.armcap_value;
+        else if (!strcmp(key, "OPENSSL_CONF")) x[0] = startup.openssl_conf_value;
+        else x[0] = 0;
         return;
     }
     if (name && (!strcmp(name, "strtoul") || !strcmp(name, "strtoull"))) {
@@ -593,6 +929,11 @@ static void startup_svc(void *cpu, uint32_t imm)
         x[0] = type <= 2 ? 0 : 22; /* EINVAL */
         return;
     }
+    if (name && !strcmp(name, "pthread_mutexattr_setpshared")) {
+        const uint32_t mode = (uint32_t)x[1];
+        x[0] = mode == 0 ? 0 : mode == 1 ? 95 : 22; /* ENOTSUP or EINVAL */
+        return;
+    }
     if (name && !strcmp(name, "pthread_mutex_init")) {
         const uint32_t type = x[1] ? *(const uint32_t *)startup_host_ptr(cpu, x[1]) : 0;
         uint32_t *mutex = (uint32_t *)startup_host_ptr(cpu, x[0]);
@@ -601,36 +942,24 @@ static void startup_svc(void *cpu, uint32_t imm)
         x[0] = 0;
         return;
     }
-    if (name && (!strcmp(name, "pthread_mutex_lock") || !strcmp(name, "pthread_mutex_unlock"))) {
-        /* The startup check runs one guest thread. Track its lock depth in the
-         * mutex object and stop if a normal mutex would block that thread. */
+    if (name && !strcmp(name, "pthread_mutex_lock")) {
         uint32_t *mutex = (uint32_t *)startup_host_ptr(cpu, x[0]);
-        const unsigned type = (mutex[0] >> 14) & 3;
-        if (!strcmp(name, "pthread_mutex_unlock")) {
-            x[0] = mutex[1] ? 0 : 1; /* EPERM */
-            if (mutex[1]) --mutex[1];
-            return;
-        }
-        if (!mutex[1] || type == 1) {
-            ++mutex[1];
-            x[0] = 0;
-            return;
-        }
-        if (type == 2) {
-            x[0] = 35; /* EDEADLK */
-            return;
-        }
+        x[0] = startup_mutex_lock(cpu, mutex);
+        return;
+    }
+    if (name && !strcmp(name, "pthread_mutex_unlock")) {
+        x[0] = startup_mutex_unlock(cpu, (uint32_t *)startup_host_ptr(cpu, x[0]));
+        return;
     }
     if (name && !strcmp(name, "pthread_cond_init") && !x[1]) {
         memset(startup_host_ptr(cpu, x[0]), 0, 48); /* Bionic LP64 pthread_cond_t */
         x[0] = 0;
         return;
     }
-    if (name && !strcmp(name, "pthread_cond_broadcast")) {
-        /* Only this thread is running and the check stops on any condition wait. */
-        x[0] = 0;
-        return;
-    }
+    if (name && startup_condition_svc(cpu, name, x)) return;
+    if (name && startup_semaphore_svc(cpu, name, x)) return;
+    if (name && startup_rwlock_svc(cpu, name, x)) return;
+    if (name && !strcmp(name, "pthread_once") && startup_once(cpu, x)) return;
     if (name && !strcmp(name, "pthread_attr_init")) {
         startup_thread_attr *attr = (startup_thread_attr *)startup_host_ptr(cpu, x[0]);
         memset(attr, 0, sizeof *attr);
@@ -657,21 +986,30 @@ static void startup_svc(void *cpu, uint32_t imm)
         return;
     }
     if (name && !strcmp(name, "pthread_create")) {
+        if (startup_create_thread(cpu, x)) return;
         snprintf(startup.result->detail, sizeof startup.result->detail,
                  "guest thread entry 0x%llx, caller 0x%llx", x[2], x[30]);
     }
-    if (name && !strcmp(name, "pthread_key_create") &&
-        startup.pthread_key_count < sizeof startup.pthread_keys / sizeof *startup.pthread_keys) {
-        /* The startup probe never exits the guest thread. Its key destructor
-         * would run on a guest pthread_exit, which still stops the probe. */
-        const DWORD key = TlsAlloc();
-        if (key != TLS_OUT_OF_INDEXES) {
-            *(uint32_t *)startup_host_ptr(cpu, x[0]) = key;
-            startup.pthread_keys[startup.pthread_key_count++] = key;
-            x[0] = 0;
-            return;
-        }
+    if (name && startup_thread_lifecycle_svc(cpu, name, x)) return;
+    if (name && !strcmp(name, "pthread_self")) {
+        x[0] = startup_current_thread(cpu)->id;
+        return;
     }
+    if (name && (!strcmp(name, "sched_get_priority_min") || !strcmp(name, "sched_get_priority_max")) &&
+        (uint32_t)x[0] == 0) return; /* SCHED_OTHER has priority 0 */
+    if (name && !strcmp(name, "pthread_setschedparam") && (uint32_t)x[1] == 0 &&
+        x[2] && *(const int32_t *)startup_host_ptr(cpu, x[2]) == 0) {
+        const startup_thread *thread = startup_find_worker(x[0]);
+        x[0] = thread || x[0] == startup.main_thread.id ? 0 : 3; /* ESRCH */
+        return;
+    }
+    if (name && !strcmp(name, "pthread_exit") && startup_current_thread(cpu) != &startup.main_thread) {
+        startup_thread *thread = startup_current_thread(cpu);
+        thread->exit_value = x[0];
+        thread->exiting = 1;
+        startup_stop();
+    }
+    if (name && startup_thread_key_svc(cpu, name, x)) return;
     startup.result->unhandled_svc = (int)imm;
     startup_stop();
 }
@@ -700,7 +1038,14 @@ static guest_startup_result startup_run(void **disp, unsigned long long lo, void
     startup.code_lo = lo;
     startup.code_hi = *(const unsigned long long *)((char *)cpu + SNX_CPU_CODE_HI);
     startup.maps_handle = scratch + 0x130;
-    startup.guest_errno = scratch + 0x138;
+    startup.null_handle = scratch + 0x140;
+    InitializeCriticalSection(&startup.execution);
+    InitializeConditionVariable(&startup.thread_changed);
+    EnterCriticalSection(&startup.execution);
+    startup.main_thread.id = 1;
+    startup.main_thread.guest_errno = scratch + 0x138;
+    startup.main_thread.locale = UINT64_MAX; /* LC_GLOBAL_LOCALE */
+    cpu_ptr(cpu, SNX_CPU_THREAD, &startup.main_thread);
     startup_set_errno(cpu, 0);
     startup.guest_lconv = scratch + 0x300;
     /* Bionic LP64 lconv for the C locale. All strings are guest pointers. */
@@ -710,7 +1055,6 @@ static guest_startup_result startup_run(void **disp, unsigned long long lo, void
     lconv[0] = decimal;
     for (size_t i = 1; i < 10; ++i) lconv[i] = decimal + 1;
     memset(lconv + 10, 127, 14);
-    startup.thread_locale = UINT64_MAX; /* LC_GLOBAL_LOCALE */
 
     /* These are guest pointers to guest tables, with translated SVC stubs as entries. */
     const unsigned long long vm_table = scratch + 0x1000;
@@ -731,15 +1075,21 @@ static guest_startup_result startup_run(void **disp, unsigned long long lo, void
      * JNI_OnLoad, and then initializes the mod so its hooks see registered natives. */
     const unsigned long long argv = scratch + 0x2100;
     const unsigned long long envp = argv + 16;
-    const unsigned long long arg0 = envp + 16;
+    const unsigned long long arg0 = envp + 24;
     const unsigned long long armcap = arg0 + sizeof "app_process64";
+    const unsigned long long openssl_conf = armcap + sizeof "OPENSSL_armcap=0";
     *(unsigned long long *)startup_host_ptr(cpu, argv) = arg0;
     *(unsigned long long *)startup_host_ptr(cpu, envp) = armcap;
+    *(unsigned long long *)startup_host_ptr(cpu, envp + 8) = openssl_conf;
     memcpy(startup_host_ptr(cpu, arg0), "app_process64", sizeof "app_process64");
     /* Select OpenSSL's portable routines. Its ARM feature probes rely on Unix
      * signal delivery around optional CPU instructions. */
     memcpy(startup_host_ptr(cpu, armcap), "OPENSSL_armcap=0", sizeof "OPENSSL_armcap=0");
     startup.armcap_value = armcap + sizeof "OPENSSL_armcap=" - 1;
+    /* OpenSSL's packaged default path points at its build machine. Give it an
+     * empty guest configuration during startup. */
+    memcpy(startup_host_ptr(cpu, openssl_conf), "OPENSSL_CONF=/dev/null", sizeof "OPENSSL_CONF=/dev/null");
+    startup.openssl_conf_value = openssl_conf + sizeof "OPENSSL_CONF=" - 1;
     const unsigned long long ctor_args[] = {1, argv, envp};
     const unsigned long long jni_args[] = {startup.vm, 0};
     const size_t count = sizeof kGuestConstructors / sizeof *kGuestConstructors - 1;
@@ -770,12 +1120,20 @@ static guest_startup_result startup_run(void **disp, unsigned long long lo, void
     for (size_t n = 0; n < HOOK_SITES_COUNT; ++n) {
         const unsigned long long replacement =
             *(const unsigned long long *)startup_host_ptr(cpu, kHookSlots[n]);
-        result.hooks_installed += replacement != 0 && startup_has_code(replacement);
+        if (replacement && startup_has_code(replacement)) ++result.hooks_installed;
+        else if (!result.first_uninstalled_hook) result.first_uninstalled_hook = kHookSites[n];
     }
     result.ok = !result.entry && !result.fault && result.hooks_installed == HOOK_SITES_COUNT;
+    startup_stop_workers();
+    cpu_ptr(cpu, SNX_CPU_THREAD, NULL);
     for (unsigned i = 0; i < startup.pthread_key_count; ++i)
-        TlsFree(startup.pthread_keys[i]);
+        TlsFree(startup.pthread_keys[i].index);
     if (startup.c_locale) _free_locale(startup.c_locale);
+    if (startup.winsock_ready) {
+        for (size_t i = 0; i < sizeof startup.sockets / sizeof *startup.sockets; ++i)
+            if (startup.sockets[i] != INVALID_SOCKET) closesocket(startup.sockets[i]);
+        WSACleanup();
+    }
     HeapDestroy(startup.heap);
     memset(&startup, 0, sizeof startup);
     return result;

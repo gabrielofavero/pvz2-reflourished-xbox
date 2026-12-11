@@ -230,7 +230,7 @@ def stub_page(base, count):
     return out
 
 
-def apply_relocations(lib, image, defined, imports):
+def apply_relocations(lib, image, defined, imports, relocated):
     """Applies one library's relocations at its place in the image.
 
     `defined` is the layout's symbol table (name -> guest address); a name missing from it
@@ -242,6 +242,11 @@ def apply_relocations(lib, image, defined, imports):
 
     def field_addend(at):
         return struct.unpack_from("<q", image, at)[0]
+
+    def write(at, address):
+        patch(image, at, address, elf.path)
+        if relocated is not None:
+            relocated.add(address & ((1 << 64) - 1))
 
     def one(sh, entry):
         r_offset, r_info = struct.unpack_from("<QQ", elf.data, entry)
@@ -259,7 +264,7 @@ def apply_relocations(lib, image, defined, imports):
         if r_type == R_AARCH64_NONE:
             return
         if r_type == R_AARCH64_RELATIVE:
-            patch(image, at, base + addend, elf.path)
+            write(at, base + addend)
             return
         if r_type in (R_AARCH64_GLOB_DAT, R_AARCH64_JUMP_SLOT, R_AARCH64_ABS64):
             name = ""
@@ -271,9 +276,9 @@ def apply_relocations(lib, image, defined, imports):
                 name = sym["name"]
             if not name:
                 # symbol 0: the symbol's value is 0, so the addend is the answer
-                patch(image, at, addend, elf.path)
+                write(at, addend)
             elif name in defined:
-                patch(image, at, defined[name] + addend, elf.path)
+                write(at, defined[name] + addend)
             else:
                 imports.append({"address": base + r_offset, "symbol": name,
                                 "type": RELOC_NAMES[r_type]})
@@ -295,7 +300,7 @@ def apply_relocations(lib, image, defined, imports):
         counts[R_AARCH64_RELATIVE] = counts.get(R_AARCH64_RELATIVE, 0)
 
         def relative(at):
-            patch(image, at, base + field_addend(at), elf.path)
+            write(at, base + field_addend(at))
             counts[R_AARCH64_RELATIVE] += 1
 
         offset = 0
@@ -389,8 +394,9 @@ def main(argv):
 
     imports = []
     counts = {}
+    relocated = set() if symbols_out else None
     for l in libs:
-        for r_type, n in apply_relocations(l, image, defined, imports).items():
+        for r_type, n in apply_relocations(l, image, defined, imports, relocated).items():
             counts[r_type] = counts.get(r_type, 0) + n
 
     # Host calls: one numbered stub each, in name order so a rebuild of the same guests
@@ -446,10 +452,18 @@ def main(argv):
         missing = [n for n in want if n not in available]
         if missing:
             die("the layout defines no %s" % ", ".join(missing))
+        # Function pointers in relocated data can target local routines
+        # absent from the dynamic symbols and unwind tables.
+        code_ranges = [(l["base"] + ph["vaddr"], l["base"] + ph["vaddr"] + ph["filesz"])
+                       for l in libs for ph in l["elf"].phdrs
+                       if ph["type"] == PT_LOAD and ph["flags"] & 1 and ph["filesz"]]
+        code_relocations = sorted(address for address in relocated if address % 4 == 0 and
+                                  any(lo <= address < hi for lo, hi in code_ranges))
         with open(symbols_out, "w", encoding="utf-8") as f:
             json.dump({"image_base": image_base, "image_span": len(image),
                        "stub_base": stub_base if stub_count else 0,
                        "stub_count": stub_count,
+                       "code_relocations": code_relocations,
                        "symbols": {n: available[n] for n in want},
                        "libraries": {os.path.basename(l["path"]): {"base": l["base"], "span": l["span"]}
                                      for l in libs},
