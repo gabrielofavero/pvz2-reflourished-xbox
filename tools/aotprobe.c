@@ -34,6 +34,10 @@
 #include <stddef.h>
 #include <string.h>
 #include <windows.h>
+#include <bcrypt.h>
+#include <ctype.h>
+#include <locale.h>
+#include <time.h>
 
 /* library.c's Descriptor, field for field */
 typedef struct {
@@ -478,9 +482,18 @@ static void guest_svc(void *cpu, uint32_t imm)
         unsigned int len = 0;
         if (!hook_lookup(site, &slot, &tramp, &len)) {
             if (g_guest) g_guest->hook_miss++;
+#ifdef SNX_GUEST_CTORS_BEFORE_JNI
+            startup_hook_failure(imm, site, replacement);
+#endif
             x[0] = 1;
             return;
         }
+#ifdef SNX_GUEST_CTORS_BEFORE_JNI
+        if (startup.result && (!startup_has_code(replacement) || !startup_has_code(tramp) ||
+            (imm == HOOK_SVC_A64HOOKV && (!x[2] || x[3] < len)))) {
+            startup_hook_failure(imm, site, replacement);
+        }
+#endif
         *(unsigned long long *)(void *)(mem + slot) = replacement;
         if (imm == HOOK_SVC_A64HOOK) {
             if (x[2]) *(unsigned long long *)(void *)(mem + x[2]) = tramp;
@@ -710,13 +723,15 @@ static int run_real_guest(const char *dll_path, const char *img_path, guest_answ
     g_guest = &stops;
     const guest_startup_result result = startup_run(disp, lo, cpu, scratch, call_startup_entry);
     g_guest = NULL;
-    printf("game startup: constructors=%u JNI entered=%d version=0x%x entry=0x%llx fault=%d svc=%d (%s)\n",
-           result.constructors, result.jni_entered, result.jni_version, result.entry, result.fault,
+    printf("Nimble JNI version: 0x%x\n", result.nimble_jni_version);
+    printf("game startup: constructors=%u JNI entered=%d version=0x%x natives=%u hooks=%u/%u entry=0x%llx fault=%d svc=%d (%s)\n",
+           result.constructors, result.jni_entered, result.jni_version, result.natives_registered,
+           result.hooks_installed, HOOK_SITES_COUNT, result.entry, result.fault,
            result.unhandled_svc, startup_service_name(result.unhandled_svc));
     if (result.detail[0]) printf("startup service argument: %s\n", result.detail);
     printf("startup stops: miss=0x%llx undef=0x%llx brk=0x%llx\n",
            stops.miss_pc, stops.undef_pc, stops.brk_pc);
-    return result.attempted && !result.entry && !result.fault && result.jni_version == 0x10006;
+    return result.ok && !stops.hook_miss;
 #else
     fprintf(stderr, "aotprobe: rebuild the guest to generate its startup entries\n");
     return 0;

@@ -27,15 +27,17 @@ The last-but-two row is the one Phase 1 existed for: ARM64 → x64 happens at bu
 result travels as a normal signed package, the AppContainer loader maps it, and the code
 executes — while the same console refuses to make a single page executable.
 
-**Latest desktop check (0.9.0.0):** the rebuilt guest has 103,161 translated functions.
-The startup check completes the 1,046 constructors scheduled before `libPVZ2.so`'s
-`JNI_OnLoad` and enters it. It stops at `JNI.FindClass` for
-`com/popcap/SexyAppFramework/AndroidGameApp`. The Java class environment, mod initialization,
-and title screen are pending.
+**Xbox baseline (0.9.0.0):** the TCP report confirmed 1,046 constructors complete
+and the guest stops at `JNI.FindClass` for `com/popcap/SexyAppFramework/AndroidGameApp`.
 
-The signed 0.9.0.0 package installed on the Xbox. Device Portal refused remote launch, so
-the startup result above is from Windows. The console publishes `game_startup` on TCP 27500
-after launching **PvZ2 Phase 0** from Dev Home.
+**Desktop startup (0.10.0.0):** Nimble returns JNI 1.6 and the game returns JNI 1.4.
+Four native registrations match the pinned APK, and 398 of the 453 baked hook slots hold
+translated replacements. The probe completes 1,070 constructors. The next constructor
+stops at `pthread_create` with guest thread entry `0x5a00017d45a8`, with zero AOT
+dispatch misses so far.
+
+The signed 0.10.0.0 package installed on Xbox. The console publishes `game_startup` on
+TCP 27500 after launching **PvZ2 Phase 0** from Dev Home.
 
 ## What to run
 
@@ -198,3 +200,7 @@ seed/put/get, fault, ok for the offset placement, absolute for the placement at 
 own addresses — `-2` there means the range was not free in the process), and `guest_image` is
 the real guest (entries, span_mb, dispatch_mb, guard/guard_again, word, stub_value, svc
 counts, hook [before, after, trampoline], hook_miss, miss_pc/undef_pc, fault, ok).
+
+`game_startup` records both JNI versions, the number of registered natives and installed
+hooks, and the constructor count. `service` names the first unsupported host call. If
+translation stops first, use `stop_pc` with the coverage loop.

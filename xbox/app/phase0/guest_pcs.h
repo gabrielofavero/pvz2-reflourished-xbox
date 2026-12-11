@@ -10,9 +10,20 @@
 
 #define SNX_GUEST_GUARD_ACQUIRE_PC 0x5a000014fee0ull
 #define SNX_GUEST_GUARD_RELEASE_PC 0x5a000014ffa8ull
+#define SNX_GUEST_NIMBLE_ONLOAD_PC 0x5a00001a4984ull
 #define SNX_GUEST_JNI_ONLOAD_PC 0x5a0001820250ull
 #define SNX_GUEST_HOOK_API_PC 0x5a0002b14814ull
 #define SNX_GUEST_HOOK_APIV_PC 0x5a0002b13de8ull
+
+static const struct guest_module {
+    const char *name;
+    unsigned long long base, span;
+} kGuestModules[] = {
+    { "libc++_shared.so", 0x5a0000088000ull, 0x115000ull },
+    { "libNimble.so", 0x5a00001a4000ull, 0x12000ull },
+    { "libPVZ2.so", 0x5a00001bc000ull, 0x2615000ull },
+    { "libRFLib.so", 0x5a00028e8000ull, 0x686000ull },
+};
 
 static const unsigned long long kGuestConstructors[] = {
     0, /* sentinel for a layout with no constructors */

@@ -357,7 +357,8 @@ void phase0_report_text(const phase0_metrics *m, char *out, size_t cap)
              "\"hook\": [%d, %d, %d], \"hook_miss\": %d, "
              "\"miss_pc\": %llu, \"undef_pc\": %llu, \"fault\": %d, \"ok\": %d},\n"
              "  \"game_startup\": {\"attempted\": %d, \"constructors\": %u, \"jni_entered\": %d, \"jni_version\": %d, "
-             "\"fault\": %d, \"unhandled_svc\": %d, \"entry\": %llu, \"stop_pc\": %llu},\n"
+             "\"nimble_jni_version\": %d, \"natives_registered\": %u, \"hooks_installed\": %u, \"hooks_baked\": %u, "
+             "\"fault\": %d, \"unhandled_svc\": %d, \"service\": \"%s\", \"entry\": %llu, \"stop_pc\": %llu, \"ok\": %d},\n"
              "  \"run\": {\"frames\": %u, \"ms\": %u, \"probe_ms\": %u}\n"
              "}\n",
              phase0_utf8(m->app_version), phase0_utf8(m->family),
@@ -385,7 +386,9 @@ void phase0_report_text(const phase0_metrics *m, char *out, size_t cap)
              m->gi_hook_before, m->gi_hook_after, m->gi_hook_tramp, m->gi_hook_miss,
              m->gi_miss_pc, m->gi_undef_pc, m->gi_fault, m->gi_ok,
              m->boot_attempted, m->boot_constructors, m->boot_jni_entered, m->boot_jni_version,
-             m->boot_fault, m->boot_unhandled_svc, m->boot_entry, m->boot_stop_pc,
+             m->boot_nimble_jni_version, m->boot_natives_registered, m->boot_hooks_installed, m->boot_hooks_baked,
+             m->boot_fault, m->boot_unhandled_svc, m->boot_service ? m->boot_service : "",
+             m->boot_entry, m->boot_stop_pc, m->boot_ok,
              m->frames, m->run_ms, m->probe_ms);
 }
 

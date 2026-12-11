@@ -451,6 +451,8 @@ def main(argv):
                        "stub_base": stub_base if stub_count else 0,
                        "stub_count": stub_count,
                        "symbols": {n: available[n] for n in want},
+                       "libraries": {os.path.basename(l["path"]): {"base": l["base"], "span": l["span"]}
+                                     for l in libs},
                        "constructors": {os.path.basename(l["path"]): list(constructors(l, image))
                                         for l in libs}}, f, indent=2)
             f.write("\n")

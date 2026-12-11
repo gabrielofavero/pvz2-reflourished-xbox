@@ -7,11 +7,11 @@ An in-development port of *Plants vs. Zombies 2: Reflourished* 1.5.0 for Xbox De
 ## Current status
 
 - **Xbox:** the UWP host, packaged translated code, guest memory, host-call dispatch, and a baked-hook self-test have passed on console. [Console bring-up](docs/PHASE0.md) · [AOT testing](docs/PHASE1.md)
-- **Startup on Windows (0.9.0.0):** the game guest completes all 1,046 constructors scheduled before `libPVZ2.so`'s `JNI_OnLoad` and enters it. It stops at `JNI.FindClass` for `com/popcap/SexyAppFramework/AndroidGameApp`. [Handoff and measured results](docs/HANDOFF.md)
+- **Startup on Windows (0.10.0.0):** Nimble and the game return JNI 1.6 and 1.4, respectively. The game registers four natives, and 398 baked hook slots resolve to translated replacements before a mod constructor reaches `pthread_create`. [Handoff and measured results](docs/HANDOFF.md)
 
 ## Remaining work
 
-1. **Finish native startup.** Provide the Android classes and JNI methods the game expects, fill in the Bionic calls reached during startup, and run the mod's initialization after the game's `JNI_OnLoad` returns.
+1. **Finish native startup.** Add guest thread support, complete the mod's initialization, and compare the installed hooks with the pinned table on Windows and Xbox.
 2. **Reach the title screen on Xbox.** Wire the game driver to an Xbox-compatible ANGLE build and the CoreWindow surface. Make the player's OBB readable and track translation misses until the guest reaches `Native_onDrawFrame` and renders the title screen.
 3. **Make gameplay usable.** Add controller navigation and gameplay inputs, implement audio and network services, and verify save persistence and suspend/resume through a full level on console.
 4. **Prepare a release.** Validate clean builds and sideloading, document how players supply their game files, and automate the build and packaging checks.
@@ -25,7 +25,7 @@ Choose one of the builds below. Run the commands from the repository root on Win
 ### UWP host only
 
 ```powershell
-.\scripts\build-phase0.ps1 -Version 0.9.0.0
+.\scripts\build-phase0.ps1 -Version 0.10.0.0
 ```
 
 The script produces an x64 `.appx` and a development certificate in `out\`. Use this build for the host's package-loading, rendering, memory, and controller probes.
@@ -53,7 +53,7 @@ $probe = Join-Path $work 'aot-probe'
 .\scripts\build-guest.ps1 -Layout $layout -Msys2Root $msys -WorkRoot $work `
     -Hooks .\deps\reflourished-darwin\data\hooks-1.5.0.json
 .\scripts\build-aot-probe.ps1 -Msys2Root $msys -WorkRoot $work
-.\scripts\build-phase0.ps1 -Version 0.9.0.0 `
+.\scripts\build-phase0.ps1 -Version 0.10.0.0 `
     -AotDll "$guest\pvz2_native.dll" -RealGuestImage "$guest\pvz2_guest.img" `
     -AotExecDll "$probe\snx_probe_image.dll" -GuestImage "$probe\snx_probe.img"
 ```
@@ -66,12 +66,12 @@ $probe = Join-Path $work 'aot-probe'
 
 ### Install and read the Xbox report
 
-Install the development certificate if your Xbox does not already trust it. Replace `xbox` with the console's IP address if the hostname does not resolve. [Console setup](docs/PHASE0.md)
+Install the development certificate if your Xbox does not already trust it. Set `$console` to the Xbox's IPv4 address from Dev Home. The TCP listener uses IPv4. [Console setup](docs/PHASE0.md)
 
 ```powershell
-$console = 'xbox'
+$console = '<Xbox IPv4 address>'
 .\scripts\xbox-run.ps1 -ConsoleIp $console -Deploy `
-    -Package .\out\PvZ2Reflourished.Phase0_0.9.0.0_x64.appx
+    -Package .\out\PvZ2Reflourished.Phase0_0.10.0.0_x64.appx
 ```
 
 Launch **PvZ2 Phase 0** from Dev Home. The tested Device Portal build refused remote launch and file access for sideloaded apps. While the app is open, read its JSON report over TCP port 27500. An early report may precede the startup check. Reconnect after the probes finish and inspect `guest_image` and `game_startup`.

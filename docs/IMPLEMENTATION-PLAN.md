@@ -13,7 +13,8 @@ Xbox Series is the measured target. Validate Xbox One separately before listing 
 | 0.1.4.0 on Xbox | The UWP host loaded a packaged DLL, presented D3D11 FL 11_0 frames, and read a WinRT gamepad. [Phase 0 results](PHASE0.md) |
 | 0.7.0.0 and 0.8.0.0 on Xbox | Relocated guest memory and host calls passed. The baked-hook self-test dispatched to a replacement and back through its trampoline. [Phase 1 results](PHASE1.md) |
 | 0.9.0.0 on Windows | The AOT image translated 103,161 functions. The guest ran all 1,046 pre-JNI constructors and entered `libPVZ2.so`'s `JNI_OnLoad`. The first unsupported JNI call was `FindClass` for `com/popcap/SexyAppFramework/AndroidGameApp`. [Handoff](HANDOFF.md) |
-| 0.9.0.0 on Xbox | The signed APPX installed. The startup trace above remains a Windows result. [Handoff](HANDOFF.md) |
+| 0.9.0.0 on Xbox | The guest and baked-hook probes passed. Startup matched the Windows result and stopped at `JNI.FindClass`. [Handoff](HANDOFF.md) |
+| 0.10.0.0 on Windows | Nimble returned JNI 1.6 and the game returned JNI 1.4. The host verified four registrations and 398 of 453 baked hook slots before the mod reached `pthread_create`. [Handoff](HANDOFF.md) |
 
 ### Xbox constraints that affect the design
 
@@ -45,16 +46,16 @@ The pinned Reflourished-Darwin checkout supplies the driver, Java contract, star
 |---|---|---|
 | 0. UWP bring-up | Passed | Packaged DLL executes and memory, presentation, and pad probes report on Xbox. |
 | 1. Translated guest and hooks | Passed for the diagnostic path | The console maps the guest assets, dispatches host calls, and passes the hook self-test. |
-| 2A. Complete native startup | Next | `JNI_OnLoad` returns its JNI version, required natives register, and `libRFLib` initializes with its expected hooks. Record the result on Windows and Xbox. |
+| 2A. Complete native startup | In progress | `JNI_OnLoad` returns its JNI version, required natives register, and `libRFLib` initializes with its expected hooks. Record the result on Windows and Xbox. |
 | 2B. First game frame and title screen | Pending | The guest calls `Native_onDrawFrame`, Xbox presents a frame from the game, and it reaches the title screen with a player-supplied OBB. |
 | 3. Playable level and lifecycle | Pending | Complete a full level with a controller, hear game audio, and verify saves survive suspend/resume and a relaunch. |
 | 4. Sideloadable release | Pending | A clean checkout can build a signed package, and another tester can install it, provide the game files, and complete the smoke test. |
 
 ### 2A. Complete native startup
 
-1. Reuse Reflourished-Darwin's Java class and native registration contract. Start with `AndroidGameApp` lookup and validate the methods and signatures that `JNI_OnLoad` uses. Preserve the guest pointer and handle ABI across the JNI calls.
-2. Implement the Bionic and other host services as the real startup path reaches them. Use `aotprobe startup`, `kStubSymbols`, and the console's `game_startup` report to identify unsupported services. Keep the first unsupported call visible. The `statfs` PLT entry already exists in the image with the desktop hints applied. Its host implementation remains pending.
-3. Run the mod's constructors after the game's JNI registrations. Verify requests from the actual mod resolve to their baked hook slots and trampolines. Compare the live hook results with the list for 1.5.0.
+1. The startup probe now follows Reflourished-Darwin's JNI load order and verifies the three classes and four native signatures used by the game. It also services Nimble's class loader calls.
+2. Implement guest pthread execution with a separate guest CPU, stack, and thread-local state, and keep the shared image and dispatch table alive until every guest thread has stopped. The mod currently requests a detached guest thread during startup. Continue using `aotprobe startup` and the console's `game_startup` report to identify the next unsupported service. The `statfs` implementation remains pending.
+3. Complete the mod's constructors and compare the live hook results with the full 1.5.0 table. Record how many hooks the mod installs during startup and how many first appear later in the game.
 
 ### 2B. Render the first frame and title screen
 

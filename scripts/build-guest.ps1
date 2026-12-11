@@ -57,6 +57,7 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 if (-not $OutDir) { $OutDir = Join-Path $WorkRoot 'guest-build' }
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+$OutDir = (Resolve-Path -LiteralPath $OutDir).Path
 $Layout = (Resolve-Path $Layout).Path
 
 function Say($m) { Write-Host "[guest] $m" -ForegroundColor Cyan }
@@ -88,7 +89,7 @@ $img = Join-Path $OutDir 'pvz2_guest.img'
 $report = Join-Path $OutDir 'image-report.json'
 $stubs = Join-Path $OutDir 'stubs.json'
 $symbols = Join-Path $OutDir 'symbols.json'
-$want = '__cxa_guard_acquire,__cxa_guard_release,libPVZ2.so:JNI_OnLoad,A64HookFunction,A64HookFunctionV'
+$want = '__cxa_guard_acquire,__cxa_guard_release,libNimble.so:JNI_OnLoad,libPVZ2.so:JNI_OnLoad,A64HookFunction,A64HookFunctionV'
 & $Python (Join-Path $repo 'tools\elf-image.py') $Layout $img `
         --stubs auto --stubs-out $stubs --symbols-out $symbols --want $want `
         --imports-out (Join-Path $OutDir 'imports.json') --reserve ($reservedStubs -join ',') > $report
@@ -103,7 +104,7 @@ $constructors = @(
     }
 )
 $startup = Join-Path $OutDir 'startup-entries.txt'
-$startupPcs = @($constructors) + @($geo.symbols.'libPVZ2.so:JNI_OnLoad'.address)
+$startupPcs = @($constructors) + @($geo.symbols.'libNimble.so:JNI_OnLoad'.address, $geo.symbols.'libPVZ2.so:JNI_OnLoad'.address)
 $startupPcs | ForEach-Object { '{0:x}' -f [uint64]$_ } | Set-Content -Path $startup -Encoding ascii
 Say ("image {0:N1} MB, base 0x{1:x}, span 0x{2:x}" -f ($geo.image_span / 1MB), $geo.image_base, $geo.image_span)
 Say ("stubs {0}, base 0x{1:x}, host symbols {2}" -f $stubTable.count, $stubTable.base, ($stubTable.stubs.Count - 1))
@@ -148,6 +149,7 @@ $lines = @(
 )
 foreach ($pair in @(@('SNX_GUEST_GUARD_ACQUIRE_PC', '__cxa_guard_acquire'),
                     @('SNX_GUEST_GUARD_RELEASE_PC', '__cxa_guard_release'),
+                    @('SNX_GUEST_NIMBLE_ONLOAD_PC', 'libNimble.so:JNI_OnLoad'),
                     @('SNX_GUEST_JNI_ONLOAD_PC', 'libPVZ2.so:JNI_OnLoad'),
                     @('SNX_GUEST_HOOK_API_PC', 'A64HookFunction'),
                     @('SNX_GUEST_HOOK_APIV_PC', 'A64HookFunctionV'))) {
@@ -155,6 +157,16 @@ foreach ($pair in @(@('SNX_GUEST_GUARD_ACQUIRE_PC', '__cxa_guard_acquire'),
     if (-not $addr) { throw "the image has no address for $($pair[1])" }
     $lines += ("#define {0} 0x{1:x}ull" -f $pair[0], [uint64]$addr)
 }
+$lines += ''
+$lines += 'static const struct guest_module {'
+$lines += '    const char *name;'
+$lines += '    unsigned long long base, span;'
+$lines += '} kGuestModules[] = {'
+foreach ($group in $constructorGroups) {
+    $module = $geo.libraries.$group
+    $lines += ('    {{ "{0}", 0x{1:x}ull, 0x{2:x}ull }},' -f $group, [uint64]$module.base, [uint64]$module.span)
+}
+$lines += '};'
 $lines += ''
 $lines += 'static const unsigned long long kGuestConstructors[] = {'
 $lines += '    0, /* sentinel for a layout with no constructors */'

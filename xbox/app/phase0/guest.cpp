@@ -24,7 +24,12 @@
 #include "hook_table.h"
 
 #include <stddef.h>
+#include <bcrypt.h>
+#include <ctype.h>
+#include <locale.h>
+#include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <wchar.h>
 
 namespace {
@@ -578,14 +583,17 @@ void guest_svc(void *cpu, uint32_t imm)
         if (!hook_lookup(site, &slot, &tramp, &len)) {
             ++g_guest_state.hook_miss;
 #ifdef SNX_GUEST_CTORS_BEFORE_JNI
-            if (startup.result) {
-                startup.result->unhandled_svc = (int)imm;
-                startup_stop();
-            }
+            startup_hook_failure(imm, site, replacement);
 #endif
             x[0] = 1;
             return;
         }
+#ifdef SNX_GUEST_CTORS_BEFORE_JNI
+        if (startup.result && (!startup_has_code(replacement) || !startup_has_code(tramp) ||
+            (imm == HOOK_SVC_A64HOOKV && (!x[2] || x[3] < len)))) {
+            startup_hook_failure(imm, site, replacement);
+        }
+#endif
         *(unsigned long long *)(void *)(mem + slot) = replacement;
         if (imm == HOOK_SVC_A64HOOK) {
             if (x[2]) *(unsigned long long *)(void *)(mem + x[2]) = tramp;
@@ -830,14 +838,21 @@ void phase0_guest_image_probe(phase0_metrics *m)
         m->boot_constructors = result.constructors;
         m->boot_jni_entered = result.jni_entered;
         m->boot_jni_version = result.jni_version;
+        m->boot_nimble_jni_version = result.nimble_jni_version;
+        m->boot_natives_registered = result.natives_registered;
+        m->boot_hooks_installed = result.hooks_installed;
+        m->boot_hooks_baked = HOOK_SITES_COUNT;
+        m->boot_ok = result.ok && g_guest_state.hook_miss == 0;
         m->boot_fault = result.fault;
         m->boot_unhandled_svc = result.unhandled_svc;
         m->boot_entry = result.entry;
         m->boot_stop_pc = g_guest_state.miss_pc ? g_guest_state.miss_pc :
                           g_guest_state.undef_pc ? g_guest_state.undef_pc : g_guest_state.brk_pc;
         const char *name = startup_service_name(result.unhandled_svc);
-        phase0_log("game startup: constructors=%u JNI entered=%d version=0x%x entry=0x%llx fault=%d svc=%d (%s) stop=0x%llx",
-                   result.constructors, result.jni_entered, result.jni_version, result.entry, result.fault,
+        m->boot_service = name;
+        phase0_log("game startup: constructors=%u JNI entered=%d version=0x%x natives=%u hooks=%u/%u entry=0x%llx fault=%d svc=%d (%s) stop=0x%llx",
+                   result.constructors, result.jni_entered, result.jni_version, result.natives_registered,
+                   result.hooks_installed, HOOK_SITES_COUNT, result.entry, result.fault,
                    result.unhandled_svc, name, m->boot_stop_pc);
         if (result.detail[0]) phase0_log("startup service argument: %s", result.detail);
     }

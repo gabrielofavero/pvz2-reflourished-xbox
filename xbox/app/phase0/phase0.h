@@ -162,7 +162,11 @@ typedef struct phase0_metrics {
     int gi_fault;                 /* which call faulted, 0 for none */
     unsigned long long gi_miss_pc, gi_undef_pc;
     int boot_attempted, boot_jni_entered, boot_jni_version, boot_fault, boot_unhandled_svc;
+    int boot_nimble_jni_version;
+    const char *boot_service;
     unsigned boot_constructors;
+    unsigned boot_natives_registered, boot_hooks_installed, boot_hooks_baked;
+    int boot_ok;
     unsigned long long boot_entry, boot_stop_pc;
 } phase0_metrics;
 
