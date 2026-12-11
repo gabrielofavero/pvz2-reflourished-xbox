@@ -176,6 +176,7 @@ typedef struct phase0_metrics {
 void phase0_log_start(void);
 void phase0_log(const char* fmt, ...);
 const char* phase0_utf8(const wchar_t* in);
+const wchar_t* phase0_local_folder(void);
 /* Writes phase0-report.json beside the log. Call after each probe so a later
  * hang or kill still leaves the last known answer on disk. */
 void phase0_report(const phase0_metrics* m);

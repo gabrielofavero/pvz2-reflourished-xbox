@@ -129,10 +129,17 @@ static long long run_function(void **disp, unsigned long long lo, void *cpu,
     }
     unsigned long long *x = cpu_x(cpu);
     memset(x, 0, 32 * sizeof(unsigned long long));
-    for (int i = 0; i < nargs; ++i) x[i] = args[i];
+    const int register_args = nargs < 8 ? nargs : 8;
+    for (int i = 0; i < register_args; ++i) x[i] = args[i];
     /* the return address: the translated function's RET writes it to cpu->pc */
     x[30] = 0xDEADBEEF0ull;
     x[31] = g_stack;   /* SP */
+    if (nargs > register_args) {
+        const size_t bytes = (nargs - register_args) * sizeof *args;
+        x[31] -= (bytes + 15) & ~(size_t)15;
+        void *mem = *(void **)((char *)cpu + SNX_CPU_MEM);
+        memcpy((void *)((uintptr_t)mem + x[31]), args + register_args, bytes);
+    }
     cpu_u64(cpu, SNX_CPU_PC, pc);
     *fault = call_guest(fn, cpu, pc);
     return (long long)x[0];
@@ -725,7 +732,9 @@ static int run_real_guest(const char *dll_path, const char *img_path, guest_answ
 #ifdef SNX_GUEST_CTORS_BEFORE_JNI
     guest_answers stops = {0};
     g_guest = &stops;
-    const guest_startup_result result = startup_run(disp, lo, cpu, scratch, call_startup_entry);
+    const int launch = check_startup == 2;
+    const guest_startup_result result = startup_run(disp, lo, cpu, scratch,
+                                                    call_startup_entry, L".", launch);
     g_guest = NULL;
     printf("Nimble JNI version: 0x%x\n", result.nimble_jni_version);
     printf("guest threads: started=%u exited=%u worker stop entry=0x%llx\n",
@@ -737,9 +746,12 @@ static int run_real_guest(const char *dll_path, const char *img_path, guest_answ
     if (result.detail[0]) printf("startup service argument: %s\n", result.detail);
     if (result.first_uninstalled_hook)
         printf("first uninstalled baked hook: 0x%llx\n", result.first_uninstalled_hook);
+    if (result.launch_step)
+        printf("first launch: %s (%s), additional natives registered=%u\n", result.launch_step,
+               result.launch_ok ? "passed" : "stopped", result.launch_natives_registered);
     printf("startup stops: miss=0x%llx undef=0x%llx brk=0x%llx\n",
            stops.miss_pc, stops.undef_pc, stops.brk_pc);
-    return result.ok && !stops.hook_miss;
+    return (launch ? result.launch_ok : result.ok) && !stops.hook_miss;
 #else
     fprintf(stderr, "aotprobe: rebuild the guest to generate its startup entries\n");
     return 0;
@@ -767,7 +779,8 @@ static int mode_guest(const char *dll_path, const char *img_path, int check_star
     printf("stops       : miss=0x%llx undef=0x%llx brk=0x%llx fault=%d\n",
            a.miss_pc, a.undef_pc, a.brk_pc, a.fault);
     printf("%s\n", a.ok ? "GUEST PASS" : "GUEST FAIL");
-    if (check_startup) printf("%s\n", ok ? "STARTUP PASS" : "STARTUP INCOMPLETE");
+    if (check_startup == 1) printf("%s\n", ok ? "STARTUP PASS" : "STARTUP INCOMPLETE");
+    if (check_startup == 2) printf("%s\n", ok ? "LAUNCH PASS" : "LAUNCH INCOMPLETE");
     return ok ? 0 : 1;
 #else
     (void)dll_path;
@@ -783,8 +796,9 @@ int main(int argc, char **argv)
     if (argc == 4 && !strcmp(argv[1], "probe")) return mode_probe(argv[2], argv[3]);
     if (argc == 4 && !strcmp(argv[1], "guest")) return mode_guest(argv[2], argv[3], 0);
     if (argc == 4 && !strcmp(argv[1], "startup")) return mode_guest(argv[2], argv[3], 1);
+    if (argc == 4 && !strcmp(argv[1], "launch")) return mode_guest(argv[2], argv[3], 2);
     fprintf(stderr,
             "usage: aotprobe probe <probe.dll> <probe.img>\n"
-            "       aotprobe guest|startup <pvz2_native.dll> <pvz2_guest.img>\n");
+            "       aotprobe guest|startup|launch <pvz2_native.dll> <pvz2_guest.img>\n");
     return 2;
 }

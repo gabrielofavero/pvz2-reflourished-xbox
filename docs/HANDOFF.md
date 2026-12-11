@@ -50,8 +50,19 @@ and zero dispatch misses. The AOT build includes relocated code pointers as entr
 and translates 117,396 functions. The strict hook check still reports 452 of 453. The
 uninstalled hook is at guest address `0x5a0000b9a944`.
 
-The signed 0.11.0.0 package is installed on Xbox. Launch it from Dev Home to capture
-the matching console report.
+**Xbox startup (0.11.0.0):** the TCP report matched Windows at 1,087 constructors,
+Nimble JNI 1.6, game JNI 1.4, four registered natives, and 452 of 453 hooks. It recorded
+one guest worker, zero dispatch misses and faults, and no unsupported service. The
+strict hook gate reported `ok: 0` with `first_uninstalled_hook: 0x5a0000b9a944`
+(`libPVZ2 + 0x9de944`). The APK's `libRFLib.so` identifies itself as `1.5.0-BASE`.
+Darwin's `docs/GAME-NOTES.md` records 452 hooks for BASE and 453 for R00 through R02.
+
+**Desktop first-launch probe:** `launch` returns from Nimble's `onApplicationLaunch`
+and enters `Native_GameAppInitialize`. The game registers 14 additional lifecycle
+natives and calls `Util_GetUUIDString`. It stops while resolving
+`AndroidGameApp.DEBUG_PauseInJava(Ljava/lang/String;I)V`. The probe still records
+452 installed hooks and zero AOT dispatch misses. The strict startup gate expects
+all 453 baked slots.
 
 ## What to run
 
@@ -85,6 +96,7 @@ python tools\elf-image.py <layout.txt> <guest.img> --imports-out <imports.json>
 d:\snx\aot-probe\aotprobe.exe probe <probe.dll> <probe.img>
 d:\snx\aot-probe\aotprobe.exe guest <pvz2_native.dll> <pvz2_guest.img>
 d:\snx\aot-probe\aotprobe.exe startup <pvz2_native.dll> <pvz2_guest.img>
+d:\snx\aot-probe\aotprobe.exe launch <pvz2_native.dll> <pvz2_guest.img>
 
 # package and deploy
 .\scripts\build-phase0.ps1 -Version X.Y.Z.0 -AotDll <image.dll> -AotExecDll <probe.dll> `
@@ -166,9 +178,12 @@ The desktop host (which runs the real game on a PC, the instrument the coverage 
    the same attempt in `game_startup`, including the first untranslated address or unavailable
    host service. The startup check ends before the renderer and title screen.
 
-6. **Implement the `statfs` host service.** `libPVZ2 + 0x532570`, the guest's `statfs` PLT entry,
-   accounted for 4 610 013 of 4 611 290 desktop miss events. The new descriptor includes this
-   PC with the desktop miss hints applied.
+6. **Exercise `statfs` with the game files.** `libPVZ2 + 0x532570`, the guest's `statfs` PLT entry,
+   accounted for 4 610 013 of 4 611 290 desktop miss events. The descriptor includes this PC
+   with the desktop miss hints applied. The shared startup host now reports measured disk
+   capacity with the Bionic layout and maps `/sdcard` to the Xbox `LocalFolder` or the
+   desktop probe's working directory. Windows checks covered directories, files, UTF-8
+   paths, and missing paths. A real OBB range read and the Xbox storage check are pending.
 
 7. **Then Phase 2** (see the plan): real bodies for the numbered host calls (bionic, JNI,
    EGL, OpenSL — `kStubSymbols` is the work list, `JNI_OnLoad` the first caller), files,

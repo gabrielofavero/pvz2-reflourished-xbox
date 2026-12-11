@@ -837,7 +837,8 @@ void phase0_guest_image_probe(phase0_metrics *m)
 
 #ifdef SNX_GUEST_CTORS_BEFORE_JNI
     if (m->gi_ok) {
-        const auto result = startup_run(disp, lo, cpu, scratch, run_function);
+        const auto result = startup_run(disp, lo, cpu, scratch, run_function,
+                                        phase0_local_folder(), 0);
         m->boot_attempted = result.attempted;
         m->boot_constructors = result.constructors;
         m->boot_jni_entered = result.jni_entered;

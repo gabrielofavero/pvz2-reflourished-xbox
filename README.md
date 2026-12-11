@@ -8,11 +8,11 @@ An in-development port of *Plants vs. Zombies 2: Reflourished* 1.5.0 for Xbox De
 
 - **Xbox:** the UWP host, packaged translated code, guest memory, host-call dispatch, and a baked-hook self-test have passed on console. [Console bring-up](docs/PHASE0.md) · [AOT testing](docs/PHASE1.md)
 - **Startup on Windows and Xbox (0.10.0.0):** Nimble and the game return JNI 1.6 and 1.4, respectively. The game registers four natives, and 398 baked hook slots resolve to translated replacements before a mod constructor reaches `pthread_create`. [Handoff and measured results](docs/HANDOFF.md)
-- **Startup on Windows (0.11.0.0):** all 1,087 constructors complete with a guest worker and zero AOT dispatch misses. The mod installs 452 of 453 baked hooks during startup. [Handoff and measured results](docs/HANDOFF.md)
+- **Startup on Windows and Xbox (0.11.0.0):** all 1,087 constructors complete with a guest worker and zero AOT dispatch misses. The BASE mod installs 452 of the 453 baked hooks. [Handoff and measured results](docs/HANDOFF.md)
 
 ## Remaining work
 
-1. **Verify native startup on Xbox.** Confirm the constructor result and trace the remaining baked hook as the driver takes the guest through first launch.
+1. **Trace first launch.** Follow the first lifecycle calls and track the extra hook in the baked table.
 2. **Reach the title screen on Xbox.** Wire the game driver to an Xbox-compatible ANGLE build and the CoreWindow surface. Make the player's OBB readable and track translation misses until the guest reaches `Native_onDrawFrame` and renders the title screen.
 3. **Make gameplay usable.** Add controller navigation and gameplay inputs, implement audio and network services, and verify save persistence and suspend/resume through a full level on console.
 4. **Prepare a release.** Validate clean builds and sideloading, document how players supply their game files, and automate the build and packaging checks.
@@ -66,7 +66,10 @@ $zlib = Join-Path $work 'zdeps\zlib-1.3.1'
 
 ```powershell
 & "$probe\aotprobe.exe" startup "$guest\pvz2_native.dll" "$guest\pvz2_guest.img"
+& "$probe\aotprobe.exe" launch "$guest\pvz2_native.dll" "$guest\pvz2_guest.img"
 ```
+
+`launch` continues into Nimble's launch callback and attempts `Native_GameAppInitialize`. It reports the first unsupported Android service or untranslated address.
 
 ### Install and read the Xbox report
 

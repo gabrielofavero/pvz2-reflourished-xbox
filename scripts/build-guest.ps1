@@ -89,7 +89,8 @@ $img = Join-Path $OutDir 'pvz2_guest.img'
 $report = Join-Path $OutDir 'image-report.json'
 $stubs = Join-Path $OutDir 'stubs.json'
 $symbols = Join-Path $OutDir 'symbols.json'
-$want = '__cxa_guard_acquire,__cxa_guard_release,libNimble.so:JNI_OnLoad,libPVZ2.so:JNI_OnLoad,A64HookFunction,A64HookFunctionV'
+$nimbleLaunch = 'libPVZ2.so:Java_com_ea_nimble_bridge_NimbleCppApplicationLifeCycle_onApplicationLaunch'
+$want = "__cxa_guard_acquire,__cxa_guard_release,libNimble.so:JNI_OnLoad,libPVZ2.so:JNI_OnLoad,A64HookFunction,A64HookFunctionV,$nimbleLaunch"
 & $Python (Join-Path $repo 'tools\elf-image.py') $Layout $img `
         --stubs auto --stubs-out $stubs --symbols-out $symbols --want $want `
         --imports-out (Join-Path $OutDir 'imports.json') --reserve ($reservedStubs -join ',') > $report
@@ -105,6 +106,7 @@ $constructors = @(
 )
 $startup = Join-Path $OutDir 'startup-entries.txt'
 $startupPcs = @($constructors) + @($geo.symbols.'libNimble.so:JNI_OnLoad'.address, $geo.symbols.'libPVZ2.so:JNI_OnLoad'.address)
+$startupPcs += $geo.symbols.$nimbleLaunch.address
 $startupPcs += @($geo.code_relocations)
 $startupPcs | ForEach-Object { '{0:x}' -f [uint64]$_ } | Set-Content -Path $startup -Encoding ascii
 Say ("image {0:N1} MB, base 0x{1:x}, span 0x{2:x}" -f ($geo.image_span / 1MB), $geo.image_base, $geo.image_span)
@@ -152,6 +154,7 @@ foreach ($pair in @(@('SNX_GUEST_GUARD_ACQUIRE_PC', '__cxa_guard_acquire'),
                     @('SNX_GUEST_GUARD_RELEASE_PC', '__cxa_guard_release'),
                     @('SNX_GUEST_NIMBLE_ONLOAD_PC', 'libNimble.so:JNI_OnLoad'),
                     @('SNX_GUEST_JNI_ONLOAD_PC', 'libPVZ2.so:JNI_OnLoad'),
+                    @('SNX_GUEST_NIMBLE_LAUNCH_PC', $nimbleLaunch),
                     @('SNX_GUEST_HOOK_API_PC', 'A64HookFunction'),
                     @('SNX_GUEST_HOOK_APIV_PC', 'A64HookFunctionV'))) {
     $addr = $geo.symbols.($pair[1]).address

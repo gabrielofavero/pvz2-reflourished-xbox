@@ -15,7 +15,7 @@ Xbox Series is the measured target. Validate Xbox One separately before listing 
 | 0.9.0.0 on Windows | The AOT image translated 103,161 functions. The guest ran all 1,046 pre-JNI constructors and entered `libPVZ2.so`'s `JNI_OnLoad`. The first unsupported JNI call was `FindClass` for `com/popcap/SexyAppFramework/AndroidGameApp`. [Handoff](HANDOFF.md) |
 | 0.9.0.0 on Xbox | The guest and baked-hook probes passed. Startup matched the Windows result and stopped at `JNI.FindClass`. [Handoff](HANDOFF.md) |
 | 0.10.0.0 on Windows and Xbox | Nimble returned JNI 1.6 and the game returned JNI 1.4. Both hosts verified four registrations and 398 of 453 baked hook slots before the mod reached `pthread_create` after 1,070 constructors. [Handoff](HANDOFF.md) |
-| 0.11.0.0 on Windows | A guest worker started and all 1,087 constructors completed with zero dispatch misses. The strict hook check recorded 452 of 453 hooks installed. [Handoff](HANDOFF.md) |
+| 0.11.0.0 on Windows and Xbox | A guest worker started and all 1,087 constructors completed with zero dispatch misses. The strict hook check recorded 452 of 453 hooks installed. [Handoff](HANDOFF.md) |
 
 ### Xbox constraints that affect the design
 
@@ -55,13 +55,13 @@ The pinned Reflourished-Darwin checkout supplies the driver, Java contract, star
 ### 2A. Complete native startup
 
 1. The startup probe now follows Reflourished-Darwin's JNI load order and verifies the three classes and four native signatures used by the game. It also services Nimble's class loader calls.
-2. The startup probe runs guest pthreads with a separate CPU, stack, and thread-local state and waits for them to stop before releasing the shared image. With zlib linked, the full constructor sequence passes on Windows. Confirm it on Xbox using `game_startup`. The `statfs` implementation remains pending.
-3. Trace the remaining baked hook at `0x5a0000b9a944` as the driver takes the guest through first launch. The other 452 hooks were installed during the constructor sequence.
+2. The startup probe runs guest pthreads with a separate CPU, stack, and thread-local state and waits for them to stop before releasing the shared image. With zlib linked, the full constructor sequence completes on Windows and Xbox.
+3. Trace the remaining baked hook at `0x5a0000b9a944` as the driver takes the guest through first launch. The APK contains the BASE mod, and the pinned Darwin notes record one additional hook in revisions R00 through R02.
 
 ### 2B. Render the first frame and title screen
 
 - Bring up an x64 UWP build of ANGLE from the revision pinned by Reflourished-Darwin. A packaged EGL clear-and-present probe can run while JNI work continues. Wait for usable CoreWindow dimensions before creating the game surface, then verify a resize on the console.
-- Map the guest's `/sdcard` paths to the app's storage and prove a real OBB can be opened and read in ranges. Use a locally supplied OBB for this milestone so download and recovery work can follow once rendering is verified.
+- The guest `statfs` service maps `/sdcard` to the app's `LocalFolder` on Xbox and the probe's working directory on Windows. Use that mapping to open and read ranges from a locally supplied OBB so download and recovery work can follow once rendering is verified.
 - Connect the upstream driver to the guest JNI/native entry points and the UWP display. Verify a real draw and present, then the title screen. Include any audio or networking calls that block this path, and leave in-game service behavior to milestone 3.
 - Use the desktop runtime's miss recorder and `close-loop.ps1` to feed additional PCs to `build-guest.ps1 -Hints`. The translator already seeds from `.eh_frame_hdr`, symbols, and relocated constructors. Repeat against the console path until the title-screen smoke test reports zero dispatch misses. [Coverage loop](HANDOFF.md#what-to-run)
 

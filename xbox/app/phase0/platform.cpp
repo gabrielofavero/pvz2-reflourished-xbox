@@ -165,6 +165,11 @@ void phase0_log_start(void)
     phase0_log("phase0 log: %s", phase0_utf8(path));
 }
 
+const wchar_t *phase0_local_folder(void)
+{
+    return g_dir;
+}
+
 void phase0_log(const char *fmt, ...)
 {
     char line[1024];
